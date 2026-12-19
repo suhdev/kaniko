@@ -24,16 +24,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/GoogleContainerTools/kaniko/pkg/cache"
-	"github.com/GoogleContainerTools/kaniko/pkg/config"
-	"github.com/GoogleContainerTools/kaniko/pkg/logging"
-	"github.com/GoogleContainerTools/kaniko/pkg/util"
 	"github.com/containerd/containerd/platforms"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"github.com/suhdev/kaniko/pkg/cache"
+	"github.com/suhdev/kaniko/pkg/config"
+	"github.com/suhdev/kaniko/pkg/logging"
+	"github.com/suhdev/kaniko/pkg/util"
 )
 
 var (
@@ -64,11 +64,15 @@ var RootCmd = &cobra.Command{
 		// TODO may need all executors validation in here
 
 		if val, ok := os.LookupEnv("KANIKO_REGISTRY_MAP"); ok {
-			opts.RegistryMaps.Set(val)
+			if err := opts.RegistryMaps.Set(val); err != nil {
+				logrus.Warnf("Ignoring invalid KANIKO_REGISTRY_MAP value %q: %v", val, err)
+			}
 		}
 
 		for _, target := range opts.RegistryMirrors {
-			opts.RegistryMaps.Set(fmt.Sprintf("%s=%s", name.DefaultRegistry, target))
+			if err := opts.RegistryMaps.Set(fmt.Sprintf("%s=%s", name.DefaultRegistry, target)); err != nil {
+				logrus.Warnf("Ignoring registry mirror %q: %v", target, err)
+			}
 		}
 
 		if len(opts.RegistryMaps) > 0 {
@@ -136,7 +140,8 @@ func addKanikoOptionsFlags() {
 
 // addHiddenFlags marks certain flags as hidden from the executor help text
 func addHiddenFlags() {
-	RootCmd.PersistentFlags().MarkHidden("azure-container-registry-config")
+	// The flag may not be registered, in which case there is nothing to hide.
+	_ = RootCmd.PersistentFlags().MarkHidden("azure-container-registry-config")
 }
 
 func validateDockerfilePath() error {

@@ -23,8 +23,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/GoogleContainerTools/kaniko/pkg/util"
 	"github.com/pkg/errors"
+	"github.com/suhdev/kaniko/pkg/util"
 )
 
 // NewCompositeCache returns an initialized composite cache object.

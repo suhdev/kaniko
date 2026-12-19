@@ -23,10 +23,10 @@ import (
 	"os"
 	"path/filepath"
 
-	kConfig "github.com/GoogleContainerTools/kaniko/pkg/config"
-	"github.com/GoogleContainerTools/kaniko/pkg/constants"
-	"github.com/GoogleContainerTools/kaniko/pkg/util"
 	"github.com/sirupsen/logrus"
+	kConfig "github.com/suhdev/kaniko/pkg/config"
+	"github.com/suhdev/kaniko/pkg/constants"
+	"github.com/suhdev/kaniko/pkg/util"
 )
 
 // HTTPSTar struct for https tar.gz files processing

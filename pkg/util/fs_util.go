@@ -31,8 +31,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/GoogleContainerTools/kaniko/pkg/config"
-	"github.com/GoogleContainerTools/kaniko/pkg/timing"
 	"github.com/docker/docker/pkg/archive"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/karrick/godirwalk"
@@ -41,6 +39,8 @@ import (
 	otiai10Cpy "github.com/otiai10/copy"
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
+	"github.com/suhdev/kaniko/pkg/config"
+	"github.com/suhdev/kaniko/pkg/timing"
 )
 
 const (
@@ -1054,10 +1054,14 @@ func createParentDirectory(path string, uid int, gid int) error {
 			dir := dirs[i]
 
 			if _, err := os.Lstat(dir); os.IsNotExist(err) {
-				os.Mkdir(dir, 0o755)
+				if err := os.Mkdir(dir, 0o755); err != nil && !os.IsExist(err) {
+					return fmt.Errorf("creating parent directory %s: %w", dir, err)
+				}
 				if uid != DoNotChangeUID {
 					if gid != DoNotChangeGID {
-						os.Chown(dir, uid, gid)
+						if err := os.Chown(dir, uid, gid); err != nil {
+							logrus.Warnf("Unable to chown %s to %d:%d: %v", dir, uid, gid, err)
+						}
 					} else {
 						return errors.New(fmt.Sprintf("UID=%d but GID=-1, i.e. it is not set for %s", uid, dir))
 					}
@@ -1163,11 +1167,13 @@ func gowalkDir(dir string, existingPaths map[string]struct{}, changeFunc func(st
 		return nil
 	}
 
-	godirwalk.Walk(dir,
+	if err := godirwalk.Walk(dir,
 		&godirwalk.Options{
 			Callback: callback,
 			Unsorted: true,
-		})
+		}); err != nil {
+		logrus.Warnf("Error walking %s: %v", dir, err)
+	}
 
 	return walkFSResult{foundPaths, deletedFiles}
 }
@@ -1177,7 +1183,7 @@ func GetFSInfoMap(dir string, existing map[string]os.FileInfo) (map[string]os.Fi
 	fileMap := map[string]os.FileInfo{}
 	foundPaths := []string{}
 	timer := timing.Start("Walking filesystem with Stat")
-	godirwalk.Walk(dir, &godirwalk.Options{
+	err := godirwalk.Walk(dir, &godirwalk.Options{
 		Callback: func(path string, ent *godirwalk.Dirent) error {
 			if CheckCleanedPathAgainstIgnoreList(path) {
 				if IsDestDir(path) {
@@ -1204,6 +1210,9 @@ func GetFSInfoMap(dir string, existing map[string]os.FileInfo) (map[string]os.Fi
 		Unsorted: true,
 	},
 	)
+	if err != nil {
+		logrus.Warnf("Error walking %s: %v", dir, err)
+	}
 	timing.DefaultRun.Stop(timer)
 	return fileMap, foundPaths
 }
@@ -1211,7 +1220,7 @@ func GetFSInfoMap(dir string, existing map[string]os.FileInfo) (map[string]os.Fi
 func isSame(fi1, fi2 os.FileInfo) bool {
 	return fi1.Mode() == fi2.Mode() &&
 		// file modification time
-		fi1.ModTime() == fi2.ModTime() &&
+		fi1.ModTime().Equal(fi2.ModTime()) &&
 		// file size
 		fi1.Size() == fi2.Size() &&
 		// file user id

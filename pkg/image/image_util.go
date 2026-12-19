@@ -21,12 +21,12 @@ import (
 	"path/filepath"
 	"strconv"
 
-	"github.com/GoogleContainerTools/kaniko/pkg/cache"
-	"github.com/GoogleContainerTools/kaniko/pkg/config"
-	"github.com/GoogleContainerTools/kaniko/pkg/constants"
-	"github.com/GoogleContainerTools/kaniko/pkg/image/remote"
-	"github.com/GoogleContainerTools/kaniko/pkg/timing"
-	"github.com/GoogleContainerTools/kaniko/pkg/util"
+	"github.com/suhdev/kaniko/pkg/cache"
+	"github.com/suhdev/kaniko/pkg/config"
+	"github.com/suhdev/kaniko/pkg/constants"
+	"github.com/suhdev/kaniko/pkg/image/remote"
+	"github.com/suhdev/kaniko/pkg/timing"
+	"github.com/suhdev/kaniko/pkg/util"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"

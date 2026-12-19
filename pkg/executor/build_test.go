@@ -27,12 +27,6 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/GoogleContainerTools/kaniko/pkg/cache"
-	"github.com/GoogleContainerTools/kaniko/pkg/commands"
-	"github.com/GoogleContainerTools/kaniko/pkg/config"
-	"github.com/GoogleContainerTools/kaniko/pkg/dockerfile"
-	"github.com/GoogleContainerTools/kaniko/pkg/util"
-	"github.com/GoogleContainerTools/kaniko/testutil"
 	"github.com/containerd/containerd/platforms"
 	"github.com/google/go-cmp/cmp"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -41,6 +35,12 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/partial"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
+	"github.com/suhdev/kaniko/pkg/cache"
+	"github.com/suhdev/kaniko/pkg/commands"
+	"github.com/suhdev/kaniko/pkg/config"
+	"github.com/suhdev/kaniko/pkg/dockerfile"
+	"github.com/suhdev/kaniko/pkg/util"
+	"github.com/suhdev/kaniko/testutil"
 )
 
 func Test_reviewConfig(t *testing.T) {
@@ -1627,7 +1627,7 @@ func hashCompositeKeys(t *testing.T, ck1 CompositeCache, ck2 CompositeCache) (st
 }
 
 func Test_stageBuild_populateCompositeKeyForCopyCommand(t *testing.T) {
-	// See https://github.com/GoogleContainerTools/kaniko/issues/589
+	// See https://github.com/suhdev/kaniko/issues/589
 
 	for _, tc := range []struct {
 		description      string
@@ -1660,7 +1660,7 @@ func Test_stageBuild_populateCompositeKeyForCopyCommand(t *testing.T) {
 
 			for _, useCacheCommand := range []bool{false, true} {
 				t.Run(fmt.Sprintf("CacheCommand=%t", useCacheCommand), func(t *testing.T) {
-					var cmd commands.DockerCommand = copyCommand
+					cmd := copyCommand
 					if useCacheCommand {
 						cmd = copyCommand.(*commands.CopyCommand).CacheCommand(nil)
 					}

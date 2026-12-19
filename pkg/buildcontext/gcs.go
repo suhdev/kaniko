@@ -22,11 +22,11 @@ import (
 	"os"
 	"path/filepath"
 
-	kConfig "github.com/GoogleContainerTools/kaniko/pkg/config"
-	"github.com/GoogleContainerTools/kaniko/pkg/constants"
-	"github.com/GoogleContainerTools/kaniko/pkg/util"
-	"github.com/GoogleContainerTools/kaniko/pkg/util/bucket"
 	"github.com/sirupsen/logrus"
+	kConfig "github.com/suhdev/kaniko/pkg/config"
+	"github.com/suhdev/kaniko/pkg/constants"
+	"github.com/suhdev/kaniko/pkg/util"
+	"github.com/suhdev/kaniko/pkg/util/bucket"
 	"golang.org/x/net/context"
 )
 

@@ -20,8 +20,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/GoogleContainerTools/kaniko/pkg/constants"
-	"github.com/GoogleContainerTools/kaniko/pkg/util"
+	"github.com/suhdev/kaniko/pkg/constants"
+	"github.com/suhdev/kaniko/pkg/util"
 )
 
 const (

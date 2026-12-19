@@ -37,17 +37,17 @@ import (
 	"github.com/sirupsen/logrus"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/GoogleContainerTools/kaniko/pkg/cache"
-	"github.com/GoogleContainerTools/kaniko/pkg/commands"
-	"github.com/GoogleContainerTools/kaniko/pkg/config"
-	"github.com/GoogleContainerTools/kaniko/pkg/constants"
-	"github.com/GoogleContainerTools/kaniko/pkg/dockerfile"
-	image_util "github.com/GoogleContainerTools/kaniko/pkg/image"
-	"github.com/GoogleContainerTools/kaniko/pkg/image/remote"
-	"github.com/GoogleContainerTools/kaniko/pkg/snapshot"
-	"github.com/GoogleContainerTools/kaniko/pkg/timing"
-	"github.com/GoogleContainerTools/kaniko/pkg/util"
 	"github.com/google/go-containerregistry/pkg/v1/partial"
+	"github.com/suhdev/kaniko/pkg/cache"
+	"github.com/suhdev/kaniko/pkg/commands"
+	"github.com/suhdev/kaniko/pkg/config"
+	"github.com/suhdev/kaniko/pkg/constants"
+	"github.com/suhdev/kaniko/pkg/dockerfile"
+	image_util "github.com/suhdev/kaniko/pkg/image"
+	"github.com/suhdev/kaniko/pkg/image/remote"
+	"github.com/suhdev/kaniko/pkg/snapshot"
+	"github.com/suhdev/kaniko/pkg/timing"
+	"github.com/suhdev/kaniko/pkg/util"
 )
 
 // This is the size of an empty tar in Go
@@ -649,6 +649,9 @@ func CalculateDependencies(stages []config.KanikoStage, opts *config.KanikoOptio
 		}
 
 		cmds, err := dockerfile.GetOnBuildInstructions(&cfg.Config, stageNameToIdx)
+		if err != nil {
+			return nil, err
+		}
 		cmds = append(cmds, s.Commands...)
 
 		for _, c := range cmds {

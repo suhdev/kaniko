@@ -16,9 +16,53 @@ limitations under the License.
 
 package version
 
-// Set with LDFLAGS
-var version = "unset"
+import (
+	"fmt"
+	"runtime/debug"
+)
 
+// Repository is the canonical source of this build of kaniko.
+const Repository = "github.com/suhdev/kaniko"
+
+// Set with LDFLAGS (-X github.com/suhdev/kaniko/pkg/version.version=...).
+var (
+	version = "unset"
+	commit  = ""
+)
+
+// Version returns the release version of kaniko. When the binary was not
+// built with LDFLAGS (for example via `go install`), it falls back to the
+// module version recorded by the Go toolchain.
 func Version() string {
+	if version != "unset" && version != "" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
 	return version
+}
+
+// Commit returns the git commit the binary was built from, if known.
+func Commit() string {
+	if commit != "" {
+		return commit
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range info.Settings {
+			if s.Key == "vcs.revision" {
+				return s.Value
+			}
+		}
+	}
+	return ""
+}
+
+// String returns a human readable description of this build.
+func String() string {
+	s := fmt.Sprintf("%s (%s)", Version(), Repository)
+	if c := Commit(); c != "" {
+		s += " commit " + c
+	}
+	return s
 }

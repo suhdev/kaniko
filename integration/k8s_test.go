@@ -34,6 +34,15 @@ type K8sConfig struct {
 }
 
 func TestK8s(t *testing.T) {
+	// These tests need a Kubernetes cluster (see scripts/k3s-setup.sh). Skip
+	// them when none is available so the rest of the suite only needs Docker.
+	if _, err := exec.LookPath("kubectl"); err != nil {
+		t.Skip("kubectl not found; skipping Kubernetes integration tests (run `make k3s-setup` first)")
+	}
+	if err := exec.Command("kubectl", "cluster-info").Run(); err != nil {
+		t.Skipf("no reachable Kubernetes cluster (%v); skipping Kubernetes integration tests", err)
+	}
+
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)

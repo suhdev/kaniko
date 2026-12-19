@@ -21,9 +21,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/GoogleContainerTools/kaniko/pkg/config"
-	"github.com/GoogleContainerTools/kaniko/pkg/fakes"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/suhdev/kaniko/pkg/config"
+	"github.com/suhdev/kaniko/pkg/fakes"
 )
 
 const (

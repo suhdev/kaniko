@@ -26,8 +26,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/GoogleContainerTools/kaniko/pkg/util"
-	"github.com/GoogleContainerTools/kaniko/testutil"
+	"github.com/suhdev/kaniko/pkg/util"
+	"github.com/suhdev/kaniko/testutil"
 )
 
 func TestBuildWithStdin(t *testing.T) {
@@ -86,10 +86,10 @@ func TestBuildWithStdin(t *testing.T) {
 
 	dockerImage := GetDockerImage(config.imageRepo, dockerfile)
 	dockerCmd := exec.Command("docker",
-		append([]string{"build",
+		[]string{"build",
 			"-t", dockerImage,
 			"-f", dockerfile,
-			"."})...)
+			"."}...)
 
 	_, err := RunCommandWithoutTest(dockerCmd)
 	if err != nil {

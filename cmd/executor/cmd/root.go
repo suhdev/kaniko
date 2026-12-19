@@ -27,14 +27,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/GoogleContainerTools/kaniko/pkg/buildcontext"
-	"github.com/GoogleContainerTools/kaniko/pkg/config"
-	"github.com/GoogleContainerTools/kaniko/pkg/constants"
-	"github.com/GoogleContainerTools/kaniko/pkg/executor"
-	"github.com/GoogleContainerTools/kaniko/pkg/logging"
-	"github.com/GoogleContainerTools/kaniko/pkg/timing"
-	"github.com/GoogleContainerTools/kaniko/pkg/util"
-	"github.com/GoogleContainerTools/kaniko/pkg/util/proc"
 	"github.com/containerd/containerd/platforms"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -42,6 +34,14 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"github.com/suhdev/kaniko/pkg/buildcontext"
+	"github.com/suhdev/kaniko/pkg/config"
+	"github.com/suhdev/kaniko/pkg/constants"
+	"github.com/suhdev/kaniko/pkg/executor"
+	"github.com/suhdev/kaniko/pkg/logging"
+	"github.com/suhdev/kaniko/pkg/timing"
+	"github.com/suhdev/kaniko/pkg/util"
+	"github.com/suhdev/kaniko/pkg/util/proc"
 )
 
 var (
@@ -62,7 +62,9 @@ func init() {
 	addKanikoOptionsFlags()
 	addHiddenFlags(RootCmd)
 	RootCmd.PersistentFlags().BoolVarP(&opts.IgnoreVarRun, "whitelist-var-run", "", true, "Ignore /var/run directory when taking image snapshot. Set it to false to preserve /var/run/ in destination image.")
-	RootCmd.PersistentFlags().MarkDeprecated("whitelist-var-run", "Please use ignore-var-run instead.")
+	if err := RootCmd.PersistentFlags().MarkDeprecated("whitelist-var-run", "Please use ignore-var-run instead."); err != nil {
+		logrus.Fatalf("marking flag as deprecated: %v", err)
+	}
 }
 
 func validateFlags() {
@@ -70,25 +72,31 @@ func validateFlags() {
 
 	// Allow setting --registry-mirror using an environment variable.
 	if val, ok := os.LookupEnv("KANIKO_REGISTRY_MIRROR"); ok {
-		opts.RegistryMirrors.Set(val)
+		if err := opts.RegistryMirrors.Set(val); err != nil {
+			logrus.Warnf("Ignoring invalid KANIKO_REGISTRY_MIRROR value %q: %v", val, err)
+		}
 	}
 
 	// Allow setting --no-push using an environment variable.
 	if val, ok := os.LookupEnv("KANIKO_NO_PUSH"); ok {
 		valBoolean, err := strconv.ParseBool(val)
 		if err != nil {
-			errors.New("invalid value (true/false) for KANIKO_NO_PUSH environment variable")
+			logrus.Warnf("Invalid value %q (expected true/false) for KANIKO_NO_PUSH environment variable, treating it as false", val)
 		}
 		opts.NoPush = valBoolean
 	}
 
 	// Allow setting --registry-maps using an environment variable.
 	if val, ok := os.LookupEnv("KANIKO_REGISTRY_MAP"); ok {
-		opts.RegistryMaps.Set(val)
+		if err := opts.RegistryMaps.Set(val); err != nil {
+			logrus.Warnf("Ignoring invalid KANIKO_REGISTRY_MAP value %q: %v", val, err)
+		}
 	}
 
 	for _, target := range opts.RegistryMirrors {
-		opts.RegistryMaps.Set(fmt.Sprintf("%s=%s", name.DefaultRegistry, target))
+		if err := opts.RegistryMaps.Set(fmt.Sprintf("%s=%s", name.DefaultRegistry, target)); err != nil {
+			logrus.Warnf("Ignoring registry mirror %q: %v", target, err)
+		}
 	}
 
 	if len(opts.RegistryMaps) > 0 {
@@ -216,7 +224,10 @@ var RootCmd = &cobra.Command{
 					return
 				}
 				defer f.Close()
-				f.WriteString(s)
+				if _, err := f.WriteString(s); err != nil {
+					logrus.Warnf("Unable to write benchmarking file %s: %s", benchmarkFile, err)
+					return
+				}
 				logrus.Infof("Benchmark file written at %s", benchmarkFile)
 			}
 		}
@@ -290,9 +301,13 @@ func addKanikoOptionsFlags() {
 // addHiddenFlags marks certain flags as hidden from the executor help text
 func addHiddenFlags(cmd *cobra.Command) {
 	// This flag is added in a vendored directory, hide so that it doesn't come up via --help
-	pflag.CommandLine.MarkHidden("azure-container-registry-config")
+	// The flag may not be registered (for example if the vendored package
+	// drops it), in which case there is nothing to hide.
+	_ = pflag.CommandLine.MarkHidden("azure-container-registry-config")
 	// Hide this flag as we want to encourage people to use the --context flag instead
-	cmd.PersistentFlags().MarkHidden("bucket")
+	if err := cmd.PersistentFlags().MarkHidden("bucket"); err != nil {
+		logrus.Fatalf("hiding flag: %v", err)
+	}
 }
 
 // checkKanikoDir will check whether the executor is operating in the default '/kaniko' directory,

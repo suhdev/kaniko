@@ -26,8 +26,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/GoogleContainerTools/kaniko/pkg/util"
-	"github.com/GoogleContainerTools/kaniko/testutil"
+	"github.com/suhdev/kaniko/pkg/util"
+	"github.com/suhdev/kaniko/testutil"
 )
 
 func TestBuildWithLocalTar(t *testing.T) {
