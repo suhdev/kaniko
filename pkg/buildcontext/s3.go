@@ -19,13 +19,13 @@ package buildcontext
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
-	s3manager "github.com/aws/aws-sdk-go-v2/feature/s3/manager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	kConfig "github.com/suhdev/kaniko/pkg/config"
 	"github.com/suhdev/kaniko/pkg/constants"
@@ -48,25 +48,18 @@ func (s *S3) UnpackTarFromBuildContext() (string, error) {
 	endpoint := os.Getenv(constants.S3EndpointEnv)
 	forcePath := strings.ToLower(os.Getenv(constants.S3ForcePathStyle)) == "true"
 
-	customResolver := aws.EndpointResolverWithOptionsFunc(func(service, region string, options ...interface{}) (aws.Endpoint, error) {
-		if endpoint != "" {
-			return aws.Endpoint{
-				URL: endpoint,
-			}, nil
-		}
-		return aws.Endpoint{}, &aws.EndpointNotFoundError{}
-	})
-
-	cfg, err := config.LoadDefaultConfig(context.TODO(), config.WithEndpointResolverWithOptions(customResolver))
+	cfg, err := config.LoadDefaultConfig(context.TODO())
 	if err != nil {
 		return bucket, err
 	}
 	client := s3.NewFromConfig(cfg, func(options *s3.Options) {
+		// A custom endpoint (e.g. MinIO) applies to S3 only, not to the
+		// services used to obtain credentials.
 		if endpoint != "" {
+			options.BaseEndpoint = aws.String(endpoint)
 			options.UsePathStyle = forcePath
 		}
 	})
-	downloader := s3manager.NewDownloader(client)
 	directory := kConfig.BuildContextDir
 	tarPath := filepath.Join(directory, constants.ContextTar)
 	if err := os.MkdirAll(directory, 0750); err != nil {
@@ -76,12 +69,19 @@ func (s *S3) UnpackTarFromBuildContext() (string, error) {
 	if err != nil {
 		return directory, err
 	}
-	_, err = downloader.Download(context.TODO(), file,
-		&s3.GetObjectInput{
-			Bucket: aws.String(bucket),
-			Key:    aws.String(item),
-		})
+	defer file.Close()
+	obj, err := client.GetObject(context.TODO(), &s3.GetObjectInput{
+		Bucket: aws.String(bucket),
+		Key:    aws.String(item),
+	})
 	if err != nil {
+		return directory, err
+	}
+	defer obj.Body.Close()
+	if _, err := io.Copy(file, obj.Body); err != nil {
+		return directory, fmt.Errorf("downloading s3://%s/%s: %w", bucket, item, err)
+	}
+	if err := file.Close(); err != nil {
 		return directory, err
 	}
 

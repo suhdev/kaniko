@@ -53,12 +53,6 @@ linters:
       - path: (_test\.go$|^integration/)
         linters:
           - errcheck
-      # Deprecated APIs from vendored dependencies are tracked by epic E2
-      # (dependency and supply-chain modernisation, #10). Remove this rule
-      # once those dependencies have been upgraded.
-      - linters:
-          - staticcheck
-        text: "SA1019:"
     paths:
       - vendor$
       - third_party$

@@ -5,12 +5,12 @@ package s3
 import (
 	"context"
 	"fmt"
-	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
-	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"time"
 )
 
@@ -76,6 +76,10 @@ import (
 // [GetObjectAttributes]
 //
 // [ListMultipartUploads]
+//
+// You must URL encode any signed header values that contain spaces. For example,
+// if your header value is my file.txt , containing two spaces after my , you must
+// URL encode this value to my%20%20file.txt .
 //
 // [Uploading Objects Using Multipart Upload]: https://docs.aws.amazon.com/AmazonS3/latest/dev/uploadobjusingmpu.html
 // [Concepts for directory buckets in Local Zones]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-lzs-for-directory-buckets.html
@@ -169,9 +173,8 @@ type ListPartsInput struct {
 	// Confirms that the requester knows that they will be charged for the request.
 	// Bucket owners need not specify this parameter in their requests. If either the
 	// source or destination S3 bucket has Requester Pays enabled, the requester will
-	// pay for corresponding charges to copy the object. For information about
-	// downloading objects from Requester Pays buckets, see [Downloading Objects in Requester Pays Buckets]in the Amazon S3 User
-	// Guide.
+	// pay for the corresponding charges. For information about downloading objects
+	// from Requester Pays buckets, see [Downloading Objects in Requester Pays Buckets]in the Amazon S3 User Guide.
 	//
 	// This functionality is not supported for directory buckets.
 	//
@@ -208,6 +211,41 @@ type ListPartsInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *ListPartsInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.ListPartsRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *ListPartsInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.ListPartsRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.ListPartsRequest_Key, *v.Key)
+	}
+	if v.MaxParts != nil {
+		s.WriteInt32(schemas.ListPartsRequest_MaxParts, *v.MaxParts)
+	}
+	if v.PartNumberMarker != nil {
+		s.WriteString(schemas.ListPartsRequest_PartNumberMarker, *v.PartNumberMarker)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.ListPartsRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.SSECustomerAlgorithm != nil {
+		s.WriteString(schemas.ListPartsRequest_SSECustomerAlgorithm, *v.SSECustomerAlgorithm)
+	}
+	if v.SSECustomerKey != nil {
+		s.WriteString(schemas.ListPartsRequest_SSECustomerKey, *v.SSECustomerKey)
+	}
+	if v.SSECustomerKeyMD5 != nil {
+		s.WriteString(schemas.ListPartsRequest_SSECustomerKeyMD5, *v.SSECustomerKeyMD5)
+	}
+	if v.UploadId != nil {
+		s.WriteString(schemas.ListPartsRequest_UploadId, *v.UploadId)
+	}
+}
 func (in *ListPartsInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -257,7 +295,7 @@ type ListPartsOutput struct {
 	// Container element that identifies who initiated the multipart upload. If the
 	// initiator is an Amazon Web Services account, this element provides the same
 	// information as the Owner element. If the initiator is an IAM User, this element
-	// provides the user ARN and display name.
+	// provides the user ARN.
 	Initiator *types.Initiator
 
 	//  Indicates whether the returned list of parts is truncated. A true value
@@ -278,7 +316,7 @@ type ListPartsOutput struct {
 
 	// Container element that identifies the object owner, after the object is
 	// created. If multipart upload is initiated by an IAM user, this element provides
-	// the parent account ID and display name.
+	// the parent account ID.
 	//
 	// Directory buckets - The bucket owner is returned as the object owner for all
 	// the parts.
@@ -293,9 +331,12 @@ type ListPartsOutput struct {
 	Parts []types.Part
 
 	// If present, indicates that the requester was successfully charged for the
-	// request.
+	// request. For more information, see [Using Requester Pays buckets for storage transfers and usage]in the Amazon Simple Storage Service user
+	// guide.
 	//
 	// This functionality is not supported for directory buckets.
+	//
+	// [Using Requester Pays buckets for storage transfers and usage]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/RequesterPaysBuckets.html
 	RequestCharged types.RequestCharged
 
 	// The class of storage used to store the uploaded object.
@@ -308,77 +349,174 @@ type ListPartsOutput struct {
 	// Upload ID identifying the multipart upload whose parts are being listed.
 	UploadId *string
 
+	// Version ID of the object.
+	//
+	// Returns the Version ID of the object for the listed parts, if bucket versioning
+	// is enabled.
+	//
+	// This functionality is not supported for directory buckets.
+	VersionId *string
+
 	// Metadata pertaining to the operation's result.
 	ResultMetadata middleware.Metadata
 
 	noSmithyDocumentSerde
 }
 
+func (v *ListPartsOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.ListPartsOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *ListPartsOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.AbortDate != nil {
+		s.WriteTime(schemas.ListPartsOutput_AbortDate, *v.AbortDate)
+	}
+	if v.AbortRuleId != nil {
+		s.WriteString(schemas.ListPartsOutput_AbortRuleId, *v.AbortRuleId)
+	}
+	if v.Bucket != nil {
+		s.WriteString(schemas.ListPartsOutput_Bucket, *v.Bucket)
+	}
+	if v.ChecksumAlgorithm != "" {
+		s.WriteString(schemas.ListPartsOutput_ChecksumAlgorithm, string(v.ChecksumAlgorithm))
+	}
+	if v.ChecksumType != "" {
+		s.WriteString(schemas.ListPartsOutput_ChecksumType, string(v.ChecksumType))
+	}
+	if v.Initiator != nil {
+		s.WriteStruct(schemas.ListPartsOutput_Initiator)
+		v.Initiator.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.IsTruncated != nil {
+		s.WriteBool(schemas.ListPartsOutput_IsTruncated, *v.IsTruncated)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.ListPartsOutput_Key, *v.Key)
+	}
+	if v.MaxParts != nil {
+		s.WriteInt32(schemas.ListPartsOutput_MaxParts, *v.MaxParts)
+	}
+	if v.NextPartNumberMarker != nil {
+		s.WriteString(schemas.ListPartsOutput_NextPartNumberMarker, *v.NextPartNumberMarker)
+	}
+	if v.Owner != nil {
+		s.WriteStruct(schemas.ListPartsOutput_Owner)
+		v.Owner.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.PartNumberMarker != nil {
+		s.WriteString(schemas.ListPartsOutput_PartNumberMarker, *v.PartNumberMarker)
+	}
+	if v.Parts != nil {
+		serializeParts(s, schemas.ListPartsOutput_Parts, v.Parts)
+	}
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.ListPartsOutput_RequestCharged, string(v.RequestCharged))
+	}
+	if v.StorageClass != "" {
+		s.WriteString(schemas.ListPartsOutput_StorageClass, string(v.StorageClass))
+	}
+	if v.UploadId != nil {
+		s.WriteString(schemas.ListPartsOutput_UploadId, *v.UploadId)
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.ListPartsOutput_VersionId, *v.VersionId)
+	}
+}
+func (v *ListPartsOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.ListPartsOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.ListPartsOutput_AbortDate:
+			v.AbortDate = new(time.Time)
+			return d.ReadTime(schemas.ListPartsOutput_AbortDate, v.AbortDate)
+		case schemas.ListPartsOutput_AbortRuleId:
+			v.AbortRuleId = new(string)
+			return d.ReadString(schemas.ListPartsOutput_AbortRuleId, v.AbortRuleId)
+		case schemas.ListPartsOutput_Bucket:
+			v.Bucket = new(string)
+			return d.ReadString(schemas.ListPartsOutput_Bucket, v.Bucket)
+		case schemas.ListPartsOutput_ChecksumAlgorithm:
+			var ev string
+			if err := d.ReadString(schemas.ListPartsOutput_ChecksumAlgorithm, &ev); err != nil {
+				return err
+			}
+			v.ChecksumAlgorithm = types.ChecksumAlgorithm(ev)
+			return nil
+		case schemas.ListPartsOutput_ChecksumType:
+			var ev string
+			if err := d.ReadString(schemas.ListPartsOutput_ChecksumType, &ev); err != nil {
+				return err
+			}
+			v.ChecksumType = types.ChecksumType(ev)
+			return nil
+		case schemas.ListPartsOutput_Initiator:
+			v.Initiator = &types.Initiator{}
+			return v.Initiator.Deserialize(d)
+		case schemas.ListPartsOutput_IsTruncated:
+			v.IsTruncated = new(bool)
+			return d.ReadBool(schemas.ListPartsOutput_IsTruncated, v.IsTruncated)
+		case schemas.ListPartsOutput_Key:
+			v.Key = new(string)
+			return d.ReadString(schemas.ListPartsOutput_Key, v.Key)
+		case schemas.ListPartsOutput_MaxParts:
+			v.MaxParts = new(int32)
+			return d.ReadInt32(schemas.ListPartsOutput_MaxParts, v.MaxParts)
+		case schemas.ListPartsOutput_NextPartNumberMarker:
+			v.NextPartNumberMarker = new(string)
+			return d.ReadString(schemas.ListPartsOutput_NextPartNumberMarker, v.NextPartNumberMarker)
+		case schemas.ListPartsOutput_Owner:
+			v.Owner = &types.Owner{}
+			return v.Owner.Deserialize(d)
+		case schemas.ListPartsOutput_PartNumberMarker:
+			v.PartNumberMarker = new(string)
+			return d.ReadString(schemas.ListPartsOutput_PartNumberMarker, v.PartNumberMarker)
+		case schemas.ListPartsOutput_Parts:
+			return deserializeParts(d, schemas.ListPartsOutput_Parts, &v.Parts)
+		case schemas.ListPartsOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.ListPartsOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		case schemas.ListPartsOutput_StorageClass:
+			var ev string
+			if err := d.ReadString(schemas.ListPartsOutput_StorageClass, &ev); err != nil {
+				return err
+			}
+			v.StorageClass = types.StorageClass(ev)
+			return nil
+		case schemas.ListPartsOutput_UploadId:
+			v.UploadId = new(string)
+			return d.ReadString(schemas.ListPartsOutput_UploadId, v.UploadId)
+		case schemas.ListPartsOutput_VersionId:
+			v.VersionId = new(string)
+			return d.ReadString(schemas.ListPartsOutput_VersionId, v.VersionId)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationListPartsMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	if err := stack.Serialize.Add(&setOperationInputMiddleware{}, middleware.After); err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.ListParts, schemas.ListPartsRequest, schemas.ListPartsOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Serialize.Add(&awsRestxml_serializeOpListParts{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.ListParts, schemas.ListPartsRequest, schemas.ListPartsOutput), output: &ListPartsOutput{}}, middleware.After); err != nil {
 		return err
-	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpListParts{}, middleware.After)
-	if err != nil {
-		return err
-	}
-	if err := addProtocolFinalizerMiddlewares(stack, options, "ListParts"); err != nil {
-		return fmt.Errorf("add protocol finalizers: %v", err)
 	}
 
-	if err = addlegacyEndpointContextSetter(stack, options); err != nil {
-		return err
-	}
-	if err = addSetLoggerMiddleware(stack, options); err != nil {
-		return err
-	}
-	if err = addClientRequestID(stack); err != nil {
-		return err
-	}
-	if err = addComputeContentLength(stack); err != nil {
-		return err
-	}
 	if err = addResolveEndpointMiddleware(stack, options); err != nil {
 		return err
 	}
 	if err = addComputePayloadSHA256(stack); err != nil {
 		return err
 	}
-	if err = addRetry(stack, options); err != nil {
-		return err
-	}
-	if err = addRawResponseToMetadata(stack); err != nil {
-		return err
-	}
-	if err = addRecordResponseTiming(stack); err != nil {
-		return err
-	}
-	if err = addSpanRetryLoop(stack, options); err != nil {
-		return err
-	}
-	if err = addClientUserAgent(stack, options); err != nil {
-		return err
-	}
-	if err = smithyhttp.AddErrorCloseResponseBodyMiddleware(stack); err != nil {
-		return err
-	}
-	if err = smithyhttp.AddCloseResponseBodyMiddleware(stack); err != nil {
-		return err
-	}
-	if err = addSetLegacyContextSigningOptionsMiddleware(stack); err != nil {
+	if err = addRecordResponseTiming(stack, options); err != nil {
 		return err
 	}
 	if err = addPutBucketContextMiddleware(stack); err != nil {
-		return err
-	}
-	if err = addTimeOffsetBuild(stack, c); err != nil {
-		return err
-	}
-	if err = addUserAgentRetryMode(stack, options); err != nil {
 		return err
 	}
 	if err = addIsExpressUserAgent(stack); err != nil {
@@ -390,13 +528,7 @@ func (c *Client) addOperationListPartsMiddlewares(stack *middleware.Stack, optio
 	if err = addOpListPartsValidationMiddleware(stack); err != nil {
 		return err
 	}
-	if err = stack.Initialize.Add(newServiceMetadataMiddleware_opListParts(options.Region), middleware.Before); err != nil {
-		return err
-	}
 	if err = addMetadataRetrieverMiddleware(stack); err != nil {
-		return err
-	}
-	if err = addRecursionDetection(stack); err != nil {
 		return err
 	}
 	if err = addListPartsUpdateEndpoint(stack, options); err != nil {
@@ -411,6 +543,12 @@ func (c *Client) addOperationListPartsMiddlewares(stack *middleware.Stack, optio
 	if err = disableAcceptEncodingGzip(stack); err != nil {
 		return err
 	}
+	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
+		return err
+	}
 	if err = addRequestResponseLogging(stack, options); err != nil {
 		return err
 	}
@@ -420,16 +558,7 @@ func (c *Client) addOperationListPartsMiddlewares(stack *middleware.Stack, optio
 	if err = addSerializeImmutableHostnameBucketMiddleware(stack, options); err != nil {
 		return err
 	}
-	if err = addSpanInitializeStart(stack); err != nil {
-		return err
-	}
-	if err = addSpanInitializeEnd(stack); err != nil {
-		return err
-	}
-	if err = addSpanBuildRequestStart(stack); err != nil {
-		return err
-	}
-	if err = addSpanBuildRequestEnd(stack); err != nil {
+	if err = addInterceptors(stack, options); err != nil {
 		return err
 	}
 	return nil
@@ -536,14 +665,6 @@ type ListPartsAPIClient interface {
 }
 
 var _ ListPartsAPIClient = (*Client)(nil)
-
-func newServiceMetadataMiddleware_opListParts(region string) *awsmiddleware.RegisterServiceMetadata {
-	return &awsmiddleware.RegisterServiceMetadata{
-		Region:        region,
-		ServiceID:     ServiceID,
-		OperationName: "ListParts",
-	}
-}
 
 // getListPartsBucketMember returns a pointer to string denoting a provided bucket
 // member valueand a boolean indicating if the input has a modeled bucket name,

@@ -17,10 +17,10 @@ limitations under the License.
 package commands
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 
-	"github.com/pkg/errors"
 	"github.com/suhdev/kaniko/pkg/dockerfile"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -66,14 +66,14 @@ func (w *WorkdirCommand) ExecuteCommand(config *v1.Config, buildArgs *dockerfile
 			logrus.Debugf("Fetching uid and gid for USER '%s'", config.User)
 			uid, gid, err = util.GetUserGroup(config.User, replacementEnvs)
 			if err != nil {
-				return errors.Wrapf(err, "identifying uid and gid for user %s", config.User)
+				return fmt.Errorf("identifying uid and gid for user %s: %w", config.User, err)
 			}
 		}
 
 		logrus.Infof("Creating directory %s with uid %d and gid %d", config.WorkingDir, uid, gid)
 		w.snapshotFiles = append(w.snapshotFiles, config.WorkingDir)
 		if err := mkdirAllWithPermissions(config.WorkingDir, 0755, uid, gid); err != nil {
-			return errors.Wrapf(err, "creating workdir %s", config.WorkingDir)
+			return fmt.Errorf("creating workdir %s: %w", config.WorkingDir, err)
 		}
 	}
 	return nil

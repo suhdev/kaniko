@@ -19,12 +19,11 @@ package dockerfile
 import (
 	"strings"
 
-	d "github.com/docker/docker/builder/dockerfile"
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
 )
 
 type BuildArgs struct {
-	d.BuildArgs
+	baseBuildArgs
 }
 
 func NewBuildArgs(args []string) *BuildArgs {
@@ -38,14 +37,14 @@ func NewBuildArgs(args []string) *BuildArgs {
 		}
 	}
 	return &BuildArgs{
-		BuildArgs: *d.NewBuildArgs(argsFromOptions),
+		baseBuildArgs: *newBaseBuildArgs(argsFromOptions),
 	}
 }
 
 func (b *BuildArgs) Clone() *BuildArgs {
-	clone := b.BuildArgs.Clone()
+	clone := b.baseBuildArgs.Clone()
 	return &BuildArgs{
-		BuildArgs: *clone,
+		baseBuildArgs: *clone,
 	}
 }
 

@@ -17,6 +17,7 @@ limitations under the License.
 package util
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
@@ -30,7 +31,6 @@ import (
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
 	"github.com/moby/buildkit/frontend/dockerfile/parser"
 	"github.com/moby/buildkit/frontend/dockerfile/shell"
-	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 
 	"github.com/suhdev/kaniko/pkg/config"
@@ -90,21 +90,21 @@ func ResolveEnvAndWildcards(sd instructions.SourcesAndDest, fileContext FileCont
 	// First, resolve any environment replacement
 	resolvedEnvs, err := ResolveEnvironmentReplacementList(sd.SourcePaths, envs, true)
 	if err != nil {
-		return nil, "", errors.Wrap(err, "failed to resolve environment")
+		return nil, "", fmt.Errorf("failed to resolve environment: %w", err)
 	}
 	if len(resolvedEnvs) == 0 {
 		return nil, "", errors.New("resolved envs is empty")
 	}
 	dests, err := ResolveEnvironmentReplacementList([]string{sd.DestPath}, envs, true)
 	if err != nil {
-		return nil, "", errors.Wrap(err, "failed to resolve environment for dest path")
+		return nil, "", fmt.Errorf("failed to resolve environment for dest path: %w", err)
 	}
 	dest := dests[0]
 	sd.DestPath = dest
 	// Resolve wildcards and get a list of resolved sources
 	srcs, err := ResolveSources(resolvedEnvs, fileContext.Root)
 	if err != nil {
-		return nil, "", errors.Wrap(err, "failed to resolve sources")
+		return nil, "", fmt.Errorf("failed to resolve sources: %w", err)
 	}
 	err = IsSrcsValid(sd, srcs, fileContext)
 	return srcs, dest, err
@@ -130,11 +130,11 @@ func ResolveSources(srcs []string, root string) ([]string, error) {
 	logrus.Infof("Resolving srcs %v...", srcs)
 	files, err := RelativeFiles("", root)
 	if err != nil {
-		return nil, errors.Wrap(err, "resolving sources")
+		return nil, fmt.Errorf("resolving sources: %w", err)
 	}
 	resolved, err := matchSources(srcs, files)
 	if err != nil {
-		return nil, errors.Wrap(err, "matching sources")
+		return nil, fmt.Errorf("matching sources: %w", err)
 	}
 	logrus.Debugf("Resolved sources to %v", resolved)
 	return resolved, nil
@@ -261,7 +261,7 @@ func IsSrcsValid(srcsAndDest instructions.SourcesAndDest, resolvedSources []stri
 		path := filepath.Join(fileContext.Root, resolvedSources[0])
 		fi, err := os.Lstat(path)
 		if err != nil {
-			return errors.Wrap(err, fmt.Sprintf("failed to get fileinfo for %v", path))
+			return fmt.Errorf("failed to get fileinfo for %v: %w", path, err)
 		}
 		if fi.IsDir() {
 			return nil
@@ -277,7 +277,7 @@ func IsSrcsValid(srcsAndDest instructions.SourcesAndDest, resolvedSources []stri
 		src = filepath.Clean(src)
 		files, err := RelativeFiles(src, fileContext.Root)
 		if err != nil {
-			return errors.Wrap(err, "failed to get relative files")
+			return fmt.Errorf("failed to get relative files: %w", err)
 		}
 		for _, file := range files {
 			if fileContext.ExcludesFile(file) {
@@ -385,7 +385,7 @@ func GetChmod(chmodStr string, env []string) (chmod fs.FileMode, useDefault bool
 
 	mode, err := strconv.ParseUint(chmodStr, 8, 32)
 	if err != nil {
-		return 0, false, errors.Wrap(err, "parsing value from chmod")
+		return 0, false, fmt.Errorf("parsing value from chmod: %w", err)
 	}
 	chmod = fs.FileMode(mode)
 	return

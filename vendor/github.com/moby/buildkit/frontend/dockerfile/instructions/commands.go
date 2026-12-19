@@ -24,9 +24,9 @@ func (kvp *KeyValuePair) String() string {
 
 // KeyValuePairOptional is identical to KeyValuePair, but allows for optional values.
 type KeyValuePairOptional struct {
-	Key     string
-	Value   *string
-	Comment string
+	Key        string
+	Value      *string
+	DocComment string
 }
 
 func (kvpo *KeyValuePairOptional) String() string {
@@ -49,6 +49,7 @@ func (kvpo *KeyValuePairOptional) ValueString() string {
 type Command interface {
 	Name() string
 	Location() []parser.Range
+	Comments() []string
 }
 
 // KeyValuePairs is a slice of KeyValuePair
@@ -59,6 +60,7 @@ type withNameAndCode struct {
 	code     string
 	name     string
 	location []parser.Range
+	comments []string
 }
 
 func (c *withNameAndCode) String() string {
@@ -75,8 +77,17 @@ func (c *withNameAndCode) Location() []parser.Range {
 	return c.location
 }
 
+func (c *withNameAndCode) Comments() []string {
+	return c.comments
+}
+
 func newWithNameAndCode(req parseRequest) withNameAndCode {
-	return withNameAndCode{code: strings.TrimSpace(req.original), name: req.command, location: req.location}
+	return withNameAndCode{
+		code:     strings.TrimSpace(req.original),
+		name:     req.command,
+		location: req.location,
+		comments: req.comments,
+	}
 }
 
 // SingleWordExpander is a provider for variable expansion where a single word
@@ -137,9 +148,11 @@ func expandSliceInPlace(values []string, expander SingleWordExpander) error {
 // EnvCommand allows setting an variable in the container's environment.
 //
 //	ENV key1 value1 [keyN valueN...]
+//	ENV --unset key1 [keyN...]
 type EnvCommand struct {
 	withNameAndCode
-	Env KeyValuePairs
+	Env   KeyValuePairs
+	Unset bool // Env keys are removed, values are empty
 }
 
 func (c *EnvCommand) Expand(expander SingleWordExpander) error {
@@ -174,9 +187,11 @@ func NewLabelCommand(k string, v string, noExp bool) *LabelCommand {
 // LabelCommand sets an image label in the output
 //
 //	LABEL some json data describing the image
+//	LABEL --unset key1 [keyN...]
 type LabelCommand struct {
 	withNameAndCode
 	Labels   KeyValuePairs
+	Unset    bool // Labels keys are removed, values are empty
 	noExpand bool
 }
 
@@ -244,8 +259,9 @@ type AddCommand struct {
 	Chmod           string
 	Link            bool
 	ExcludePatterns []string
-	KeepGitDir      bool // whether to keep .git dir, only meaningful for git sources
+	KeepGitDir      *bool // whether to keep .git dir, only meaningful for git sources
 	Checksum        string
+	Unpack          *bool
 }
 
 func (c *AddCommand) Expand(expander SingleWordExpander) error {
@@ -424,9 +440,11 @@ func (c *UserCommand) Expand(expander SingleWordExpander) error {
 // VolumeCommand exposes the specified volume for use in the build environment.
 //
 //	VOLUME /foo
+//	VOLUME --unset /foo
 type VolumeCommand struct {
 	withNameAndCode
 	Volumes []string
+	Unset   bool // Volumes are removed
 }
 
 func (c *VolumeCommand) Expand(expander SingleWordExpander) error {
@@ -509,11 +527,13 @@ type Stage struct {
 	OrigCmd  string    // original FROM command, used for rule checks
 	BaseName string    // name of the base stage or source
 	Platform string    // platform of base source to use
+	Reset    []string  // base image config fields to reset, see ResetKeys
 
-	Comment string // doc-comment directly above the stage
+	DocComment string // doc-comment directly above the stage
 
 	SourceCode string         // contents of the defining FROM command
 	Location   []parser.Range // location of the defining FROM command
+	Comments   []string
 }
 
 // AddCommand appends a command to the stage.

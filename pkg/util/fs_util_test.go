@@ -30,13 +30,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang/mock/gomock"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/suhdev/kaniko/pkg/config"
 	"github.com/suhdev/kaniko/pkg/constants"
 	"github.com/suhdev/kaniko/pkg/mocks/go-containerregistry/mockv1"
 	"github.com/suhdev/kaniko/testutil"
+	"go.uber.org/mock/gomock"
 )
 
 func Test_DetectFilesystemSkiplist(t *testing.T) {

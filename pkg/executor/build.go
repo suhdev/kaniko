@@ -33,7 +33,6 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
-	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 	"golang.org/x/sync/errgroup"
 
@@ -103,7 +102,7 @@ func newStageBuilder(args *dockerfile.BuildArgs, opts *config.KanikoOptions, sta
 
 	err = util.InitIgnoreList()
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to initialize ignore list")
+		return nil, fmt.Errorf("failed to initialize ignore list: %w", err)
 	}
 
 	hasher, err := getHasher(opts.SnapshotMode)
@@ -248,7 +247,7 @@ func (s *stageBuilder) optimize(compositeKey CompositeCache, cfg v1.Config) erro
 		}
 		files, err := command.FilesUsedFromContext(&cfg, s.args)
 		if err != nil {
-			return errors.Wrap(err, "failed to get files used from context")
+			return fmt.Errorf("failed to get files used from context: %w", err)
 		}
 
 		compositeKey, err = s.populateCompositeKey(command, files, compositeKey, s.args, cfg.Env)
@@ -259,7 +258,7 @@ func (s *stageBuilder) optimize(compositeKey CompositeCache, cfg v1.Config) erro
 		logrus.Debugf("Optimize: composite key for command %v %v", command.String(), compositeKey)
 		ck, err := compositeKey.Hash()
 		if err != nil {
-			return errors.Wrap(err, "failed to hash composite key")
+			return fmt.Errorf("failed to hash composite key: %w", err)
 		}
 
 		logrus.Debugf("Optimize: cache key for command %v %v", command.String(), ck)
@@ -303,7 +302,7 @@ func (s *stageBuilder) build() error {
 
 	// Apply optimizations to the instructions.
 	if err := s.optimize(*compositeKey, s.cf.Config); err != nil {
-		return errors.Wrap(err, "failed to optimize instructions")
+		return fmt.Errorf("failed to optimize instructions: %w", err)
 	}
 
 	// Unpack file system to root if we need to.
@@ -331,7 +330,7 @@ func (s *stageBuilder) build() error {
 		}
 
 		if err := util.Retry(retryFunc, s.opts.ImageFSExtractRetry, 1000); err != nil {
-			return errors.Wrap(err, "failed to get filesystem from image")
+			return fmt.Errorf("failed to get filesystem from image: %w", err)
 		}
 
 		timing.DefaultRun.Stop(t)
@@ -358,7 +357,7 @@ func (s *stageBuilder) build() error {
 		// If the command uses files from the context, add them.
 		files, err := command.FilesUsedFromContext(&s.cf.Config, s.args)
 		if err != nil {
-			return errors.Wrap(err, "failed to get files used from context")
+			return fmt.Errorf("failed to get files used from context: %w", err)
 		}
 
 		if s.opts.Cache {
@@ -388,7 +387,7 @@ func (s *stageBuilder) build() error {
 		}
 
 		if err := command.ExecuteCommand(&s.cf.Config, s.args); err != nil {
-			return errors.Wrap(err, "failed to execute command")
+			return fmt.Errorf("failed to execute command: %w", err)
 		}
 		files = command.FilesToSnapshot()
 		timing.DefaultRun.Stop(t)
@@ -401,19 +400,19 @@ func (s *stageBuilder) build() error {
 			v := command.(commands.Cached)
 			layer := v.Layer()
 			if err := s.saveLayerToImage(layer, command.String()); err != nil {
-				return errors.Wrap(err, "failed to save layer")
+				return fmt.Errorf("failed to save layer: %w", err)
 			}
 		} else {
 			tarPath, err := s.takeSnapshot(files, command.ShouldDetectDeletedFiles())
 			if err != nil {
-				return errors.Wrap(err, "failed to take snapshot")
+				return fmt.Errorf("failed to take snapshot: %w", err)
 			}
 
 			if s.opts.Cache {
 				logrus.Debugf("Build: composite key for command %v %v", command.String(), compositeKey)
 				ck, err := compositeKey.Hash()
 				if err != nil {
-					return errors.Wrap(err, "failed to hash composite key")
+					return fmt.Errorf("failed to hash composite key: %w", err)
 				}
 
 				logrus.Debugf("Build: cache key for command %v %v", command.String(), ck)
@@ -426,7 +425,7 @@ func (s *stageBuilder) build() error {
 				}
 			}
 			if err := s.saveSnapshotToImage(command.String(), tarPath); err != nil {
-				return errors.Wrap(err, "failed to save snapshot to image")
+				return fmt.Errorf("failed to save snapshot to image: %w", err)
 			}
 		}
 	}
@@ -490,7 +489,7 @@ func (s *stageBuilder) saveSnapshotToLayer(tarPath string) (v1.Layer, error) {
 	}
 	fi, err := os.Stat(tarPath)
 	if err != nil {
-		return nil, errors.Wrap(err, "tar file path does not exist")
+		return nil, fmt.Errorf("tar file path does not exist: %w", err)
 	}
 	if fi.Size() <= emptyTarSize && !s.opts.ForceBuildMetadata {
 		logrus.Info("No files were changed, appending empty layer to config. No layer added to image.")
@@ -742,7 +741,7 @@ func DoBuild(opts *config.KanikoOptions) (v1.Image, error) {
 		}
 		args = sb.args
 		if err := sb.build(); err != nil {
-			return nil, errors.Wrap(err, "error building stage")
+			return nil, fmt.Errorf("error building stage: %w", err)
 		}
 
 		reviewConfig(stage, &sb.cf.Config)
@@ -809,21 +808,18 @@ func DoBuild(opts *config.KanikoOptions) (v1.Image, error) {
 		}
 		dstDir := filepath.Join(config.KanikoDir, strconv.Itoa(index))
 		if err := os.MkdirAll(dstDir, 0644); err != nil {
-			return nil, errors.Wrap(err,
-				fmt.Sprintf("to create workspace for stage %s",
-					stageIdxToDigest[strconv.Itoa(index)],
-				))
+			return nil, fmt.Errorf("to create workspace for stage %s: %w", stageIdxToDigest[strconv.Itoa(index)], err)
 		}
 		for _, p := range filesToSave {
 			logrus.Infof("Saving file %s for later use", p)
 			if err := util.CopyFileOrSymlink(p, dstDir, config.RootDir); err != nil {
-				return nil, errors.Wrap(err, "could not save file")
+				return nil, fmt.Errorf("could not save file: %w", err)
 			}
 		}
 
 		// Delete the filesystem
 		if err := util.DeleteFilesystem(); err != nil {
-			return nil, errors.Wrap(err, fmt.Sprintf("deleting file system after stage %d", index))
+			return nil, fmt.Errorf("deleting file system after stage %d: %w", index, err)
 		}
 	}
 
@@ -843,13 +839,13 @@ func filesToSave(deps []string) ([]string, error) {
 			if link, err := util.EvalSymLink(f); err == nil {
 				link, err = filepath.Rel(config.RootDir, link)
 				if err != nil {
-					return nil, errors.Wrap(err, fmt.Sprintf("could not find relative path to %s", config.RootDir))
+					return nil, fmt.Errorf("could not find relative path to %s: %w", config.RootDir, err)
 				}
 				srcFiles = append(srcFiles, link)
 			}
 			f, err = filepath.Rel(config.RootDir, f)
 			if err != nil {
-				return nil, errors.Wrap(err, fmt.Sprintf("could not find relative path to %s", config.RootDir))
+				return nil, fmt.Errorf("could not find relative path to %s: %w", config.RootDir, err)
 			}
 			srcFiles = append(srcFiles, f)
 		}
