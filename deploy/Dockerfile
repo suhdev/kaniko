@@ -14,7 +14,7 @@
 
 # Base images are pinned by digest so that a commit always builds from the same
 # inputs. Dependabot keeps the tags and digests up to date (.github/dependabot.yml).
-# The Go version must match the go directive in go.mod.
+# The Go version must match the toolchain directive in go.mod.
 FROM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS golang
 
 FROM golang AS builder

@@ -2,6 +2,8 @@ module github.com/suhdev/kaniko
 
 go 1.27.0
 
+toolchain go1.27.5
+
 require (
 	cloud.google.com/go/storage v1.72.0
 	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.1

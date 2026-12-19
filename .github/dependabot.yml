@@ -54,7 +54,7 @@ updates:
       patterns: ['*']
 
 # Base images in deploy/Dockerfile are pinned by tag and digest; Dependabot
-# updates both. The golang tag must stay in step with the go directive in go.mod.
+# updates both. The golang tag must stay in step with the toolchain directive in go.mod.
 - package-ecosystem: docker
   directory: /deploy
   schedule:
