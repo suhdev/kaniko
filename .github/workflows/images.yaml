@@ -49,8 +49,7 @@ jobs:
 
         - image: executor-debug
           target: kaniko-debug
-          # busybox:musl is not published for ppc64le.
-          platforms: linux/amd64,linux/arm64,linux/s390x
+          platforms: linux/amd64,linux/arm64,linux/s390x,linux/ppc64le
           image-name: executor
           suffix: '-debug'
           release-tag: debug
@@ -92,6 +91,8 @@ jobs:
         sha="$(git rev-parse HEAD)"
         echo "repo=${repo}" >> "$GITHUB_OUTPUT"
         echo "commit=${sha}" >> "$GITHUB_OUTPUT"
+        # Reproducible builds: image timestamps come from the commit, not the clock.
+        echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
 
         if [[ -n "${RELEASE_TAG}" ]]; then
           version="${RELEASE_TAG}"
@@ -136,7 +137,9 @@ jobs:
         context: .
         file: ./deploy/Dockerfile
         platforms: ${{ steps.meta.outputs.platforms }}
-        push: ${{ env.PUSH == 'true' }}
+        # rewrite-timestamp clamps file timestamps in the layers to
+        # SOURCE_DATE_EPOCH so that the same commit gives the same digests.
+        outputs: ${{ env.PUSH == 'true' && 'type=registry,rewrite-timestamp=true' || 'type=cacheonly' }}
         tags: ${{ steps.meta.outputs.tags }}
         build-args: |
           VERSION=${{ steps.meta.outputs.version }}
@@ -147,7 +150,6 @@ jobs:
         # BuildKit SPDX SBOM and SLSA provenance, attached to the image index.
         sbom: ${{ env.PUSH == 'true' }}
         provenance: ${{ env.PUSH == 'true' && 'mode=max' || 'false' }}
-        no-cache-filters: certs
         # https://docs.docker.com/build/ci/github-actions/cache/#github-cache
         cache-from: type=gha,scope=${{ matrix.image }}
         cache-to: type=gha,mode=max,scope=${{ matrix.image }}
