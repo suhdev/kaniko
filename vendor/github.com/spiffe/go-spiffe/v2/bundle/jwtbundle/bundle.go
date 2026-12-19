@@ -4,17 +4,17 @@ import (
 	"crypto"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"sync"
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/spiffe/go-spiffe/v2/internal/jwtutil"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
-	"github.com/zeebo/errs"
 )
-
-var jwtbundleErr = errs.Class("jwtbundle")
 
 // Bundle is a collection of trusted JWT authorities for a trust domain.
 type Bundle struct {
@@ -44,7 +44,7 @@ func FromJWTAuthorities(trustDomain spiffeid.TrustDomain, jwtAuthorities map[str
 func Load(trustDomain spiffeid.TrustDomain, path string) (*Bundle, error) {
 	bundleBytes, err := os.ReadFile(path)
 	if err != nil {
-		return nil, jwtbundleErr.New("unable to read JWT bundle: %w", err)
+		return nil, wrapJwtbundleErr(fmt.Errorf("unable to read JWT bundle: %w", err))
 	}
 
 	return Parse(trustDomain, bundleBytes)
@@ -54,7 +54,7 @@ func Load(trustDomain spiffeid.TrustDomain, path string) (*Bundle, error) {
 func Read(trustDomain spiffeid.TrustDomain, r io.Reader) (*Bundle, error) {
 	b, err := io.ReadAll(r)
 	if err != nil {
-		return nil, jwtbundleErr.New("unable to read: %v", err)
+		return nil, wrapJwtbundleErr(fmt.Errorf("unable to read: %v", err))
 	}
 
 	return Parse(trustDomain, b)
@@ -62,15 +62,26 @@ func Read(trustDomain spiffeid.TrustDomain, r io.Reader) (*Bundle, error) {
 
 // Parse parses a bundle from bytes. The data must be a standard RFC 7517 JWKS document.
 func Parse(trustDomain spiffeid.TrustDomain, bundleBytes []byte) (*Bundle, error) {
-	jwks := new(jose.JSONWebKeySet)
+	// Keys are decoded one at a time so that a key of an unsupported type is
+	// ignored rather than failing the whole set.
+	jwks := new(struct {
+		Keys []json.RawMessage `json:"keys"`
+	})
 	if err := json.Unmarshal(bundleBytes, jwks); err != nil {
-		return nil, jwtbundleErr.New("unable to parse JWKS: %v", err)
+		return nil, wrapJwtbundleErr(fmt.Errorf("unable to parse JWKS: %v", err))
 	}
 
 	bundle := New(trustDomain)
-	for i, key := range jwks.Keys {
+	for i, rawKey := range jwks.Keys {
+		key, ok, err := jwtutil.DecodeKey(rawKey)
+		if err != nil {
+			return nil, wrapJwtbundleErr(fmt.Errorf("unable to parse JWKS: %v", err))
+		}
+		if !ok {
+			continue
+		}
 		if err := bundle.AddJWTAuthority(key.KeyID, key.Key); err != nil {
-			return nil, jwtbundleErr.New("error adding authority %d of JWKS: %v", i, errors.Unwrap(err))
+			return nil, wrapJwtbundleErr(fmt.Errorf("error adding authority %d of JWKS: %v", i, errors.Unwrap(err)))
 		}
 	}
 
@@ -116,7 +127,7 @@ func (b *Bundle) HasJWTAuthority(keyID string) bool {
 // under the given key ID, it is replaced. A key ID must be specified.
 func (b *Bundle) AddJWTAuthority(keyID string, jwtAuthority crypto.PublicKey) error {
 	if keyID == "" {
-		return jwtbundleErr.New("keyID cannot be empty")
+		return wrapJwtbundleErr(errors.New("keyID cannot be empty"))
 	}
 
 	b.mtx.Lock()
@@ -156,8 +167,9 @@ func (b *Bundle) Marshal() ([]byte, error) {
 	b.mtx.RLock()
 	defer b.mtx.RUnlock()
 
-	jwks := jose.JSONWebKeySet{}
-	for keyID, jwtAuthority := range b.jwtAuthorities {
+	jwks := jose.JSONWebKeySet{Keys: make([]jose.JSONWebKey, 0, len(b.jwtAuthorities))}
+	for _, keyID := range slices.Sorted(maps.Keys(b.jwtAuthorities)) {
+		jwtAuthority := b.jwtAuthorities[keyID]
 		jwks.Keys = append(jwks.Keys, jose.JSONWebKey{
 			Key:   jwtAuthority,
 			KeyID: keyID,
@@ -177,12 +189,18 @@ func (b *Bundle) Clone() *Bundle {
 
 // Equal compares the bundle for equality against the given bundle.
 func (b *Bundle) Equal(other *Bundle) bool {
+	if b == other {
+		return true
+	}
 	if b == nil || other == nil {
-		return b == other
+		return false
 	}
 
+	// The bundles are locked one at a time, by the accessor, so that
+	// comparing a bundle against itself or two bundles against each other in
+	// both directions cannot deadlock.
 	return b.trustDomain == other.trustDomain &&
-		jwtutil.JWTAuthoritiesEqual(b.jwtAuthorities, other.jwtAuthorities)
+		jwtutil.JWTAuthoritiesEqual(b.JWTAuthorities(), other.JWTAuthorities())
 }
 
 // GetJWTBundleForTrustDomain returns the JWT bundle for the given trust
@@ -193,8 +211,12 @@ func (b *Bundle) GetJWTBundleForTrustDomain(trustDomain spiffeid.TrustDomain) (*
 	defer b.mtx.RUnlock()
 
 	if b.trustDomain != trustDomain {
-		return nil, jwtbundleErr.New("no JWT bundle for trust domain %q", trustDomain)
+		return nil, wrapJwtbundleErr(fmt.Errorf("no JWT bundle for trust domain %q", trustDomain))
 	}
 
 	return b, nil
+}
+
+func wrapJwtbundleErr(err error) error {
+	return fmt.Errorf("jwtbundle: %w", err)
 }

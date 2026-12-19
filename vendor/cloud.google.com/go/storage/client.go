@@ -16,7 +16,6 @@ package storage
 
 import (
 	"context"
-	"io"
 	"time"
 
 	"cloud.google.com/go/iam/apiv1/iampb"
@@ -88,7 +87,7 @@ type storageClient interface {
 	RewriteObject(ctx context.Context, req *rewriteObjectRequest, opts ...storageOption) (*rewriteObjectResponse, error)
 
 	NewRangeReader(ctx context.Context, params *newRangeReaderParams, opts ...storageOption) (*Reader, error)
-	OpenWriter(params *openWriterParams, opts ...storageOption) (*io.PipeWriter, error)
+	OpenWriter(params *openWriterParams, opts ...storageOption) (internalWriter, error)
 
 	// IAM methods.
 
@@ -110,6 +109,8 @@ type storageClient interface {
 	DeleteNotification(ctx context.Context, bucket string, id string, opts ...storageOption) error
 
 	NewMultiRangeDownloader(ctx context.Context, params *newMultiRangeDownloaderParams, opts ...storageOption) (*MultiRangeDownloader, error)
+
+	fetchBucketMetadata(ctx context.Context, bucket string) (resource string, location string, err error)
 }
 
 // settings contains transport-agnostic configuration for API calls made via
@@ -132,6 +133,11 @@ type settings struct {
 	// transport initialization. See https://pkg.go.dev/google.golang.org/api/option
 	// for a list of supported options.
 	clientOption []option.ClientOption
+
+	// monitoringSourceOption preserves client options prior to NewClient
+	// appending its internal WithHTTPClient, so monitoringClientOptions can
+	// distinguish caller-supplied custom HTTP transports from default HTTP clients.
+	monitoringSourceOption []option.ClientOption
 
 	// userProject is the user project that should be billed for the request.
 	userProject string
@@ -218,6 +224,16 @@ type clientOption struct {
 
 func (o *clientOption) Apply(s *settings) { s.clientOption = o.opts }
 
+func withMonitoringSourceOptions(opts ...option.ClientOption) storageOption {
+	return &monitoringSourceOption{opts: opts}
+}
+
+type monitoringSourceOption struct {
+	opts []option.ClientOption
+}
+
+func (o *monitoringSourceOption) Apply(s *settings) { s.monitoringSourceOption = o.opts }
+
 func withUserProject(project string) storageOption {
 	return &userProjectOption{project}
 }
@@ -240,7 +256,9 @@ type openWriterParams struct {
 	chunkSize int
 	// chunkRetryDeadline - see `Writer.ChunkRetryDeadline`.
 	// Optional.
-	chunkRetryDeadline   time.Duration
+	chunkRetryDeadline time.Duration
+	// chunkTransferTimeout - see `Writer.ChunkTransferTimeout`.
+	// Optional.
 	chunkTransferTimeout time.Duration
 
 	// Object/request properties
@@ -266,6 +284,9 @@ type openWriterParams struct {
 	// sendCRC32C - see `Writer.SendCRC32C`.
 	// Optional.
 	sendCRC32C bool
+	// disableAutoChecksum - see `Writer.DisableAutoChecksum`.
+	// Optional.
+	disableAutoChecksum bool
 	// append - Write with appendable object semantics.
 	// Optional.
 	append bool
@@ -290,34 +311,37 @@ type openWriterParams struct {
 	setObj func(*ObjectAttrs)
 	// setSize callback for updated the persisted size in Writer.obj.
 	setSize func(int64)
-	// setFlush callback for providing a Flush function implementation - see `Writer.Flush`.
-	// Required.
-	setFlush func(func() (int64, error))
-	// setPipeWriter callback for reseting `Writer.pw` if needed.
-	setPipeWriter func(*io.PipeWriter)
 	// setTakeoverOffset callback for returning offset to start writing from to Writer.
 	setTakeoverOffset func(int64)
 }
 
 type newMultiRangeDownloaderParams struct {
-	bucket        string
-	conds         *Conditions
-	encryptionKey []byte
-	gen           int64
-	object        string
-	handle        *ReadHandle
+	bucket                 string
+	conds                  *Conditions
+	disableMRDReadChecksum bool
+	encryptionKey          []byte
+	gen                    int64
+	handle                 *ReadHandle
+	object                 string
+
+	// Multistream settings.
+	minConnections      int
+	maxConnections      int
+	targetPendingRanges int
+	targetPendingBytes  int
 }
 
 type newRangeReaderParams struct {
-	bucket         string
-	conds          *Conditions
-	encryptionKey  []byte
-	gen            int64
-	length         int64
-	object         string
-	offset         int64
-	readCompressed bool // Use accept-encoding: gzip. Only works for HTTP currently.
-	handle         *ReadHandle
+	bucket          string
+	conds           *Conditions
+	encryptionKey   []byte
+	gen             int64
+	length          int64
+	object          string
+	offset          int64
+	readCompressed  bool // Use accept-encoding: gzip. Only works for HTTP currently.
+	handle          *ReadHandle
+	disableCRCCheck bool
 }
 
 type getObjectParams struct {
@@ -353,11 +377,12 @@ type moveObjectParams struct {
 }
 
 type composeObjectRequest struct {
-	dstBucket     string
-	dstObject     destinationObject
-	srcs          []sourceObject
-	predefinedACL string
-	sendCRC32C    bool
+	dstBucket           string
+	dstObject           destinationObject
+	srcs                []sourceObject
+	predefinedACL       string
+	sendCRC32C          bool
+	deleteSourceObjects bool
 }
 
 type sourceObject struct {

@@ -1,7 +1,7 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
-package gcp // import "go.opentelemetry.io/contrib/detectors/gcp"
+package gcp
 
 import (
 	"context"
@@ -11,10 +11,9 @@ import (
 	"strings"
 
 	"cloud.google.com/go/compute/metadata"
-
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
-	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 )
 
 // GCE collects resource information of GCE computing instances.
@@ -26,9 +25,9 @@ type GCE struct{}
 var _ resource.Detector = (*GCE)(nil)
 
 // Detect detects associated resources when running on GCE hosts.
-func (gce *GCE) Detect(ctx context.Context) (*resource.Resource, error) {
-	if !metadata.OnGCE() {
-		return nil, nil
+func (*GCE) Detect(ctx context.Context) (*resource.Resource, error) {
+	if !metadata.NewClient(nil).OnGCEWithContext(ctx) {
+		return nil, ctx.Err()
 	}
 
 	attributes := []attribute.KeyValue{
@@ -75,7 +74,7 @@ func (gce *GCE) Detect(ctx context.Context) (*resource.Resource, error) {
 	if hostType, err := metadata.GetWithContext(ctx, "instance/machine-type"); hasProblem(err) {
 		errInfo = append(errInfo, err.Error())
 	} else if hostType != "" {
-		attributes = append(attributes, semconv.HostType(hostType))
+		attributes = append(attributes, semconv.HostType(machineType(hostType)))
 	}
 
 	var aggregatedErr error
@@ -97,4 +96,11 @@ func hasProblem(err error) bool {
 		return false
 	}
 	return true
+}
+
+// machineType returns the last path segment of the GCE machine-type metadata
+// value (projects/PROJECT_NUM/machineTypes/MACHINE_TYPE), as host.type must
+// only contain the machine type.
+func machineType(v string) string {
+	return v[strings.LastIndex(v, "/")+1:]
 }

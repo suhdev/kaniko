@@ -20,6 +20,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -31,13 +32,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/docker/docker/pkg/archive"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
-	"github.com/karrick/godirwalk"
-	"github.com/moby/buildkit/frontend/dockerfile/dockerignore"
+	"github.com/moby/go-archive"
 	"github.com/moby/patternmatcher"
+	"github.com/moby/patternmatcher/ignorefile"
 	otiai10Cpy "github.com/otiai10/copy"
-	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 	"github.com/suhdev/kaniko/pkg/config"
 	"github.com/suhdev/kaniko/pkg/timing"
@@ -151,7 +150,7 @@ func GetFSFromLayers(root string, layers []v1.Layer, opts ...FSOpt) ([]string, e
 	volumes = []string{}
 	cfg := new(FSConfig)
 	if err := InitIgnoreList(); err != nil {
-		return nil, errors.Wrap(err, "initializing filesystem ignore list")
+		return nil, fmt.Errorf("initializing filesystem ignore list: %w", err)
 	}
 	logrus.Debugf("Ignore list: %v", ignorelist)
 
@@ -185,7 +184,7 @@ func GetFSFromLayers(root string, layers []v1.Layer, opts ...FSOpt) ([]string, e
 			}
 
 			if err != nil {
-				return nil, errors.Wrap(err, fmt.Sprintf("error reading tar %d", i))
+				return nil, fmt.Errorf("error reading tar %d: %w", i, err)
 			}
 
 			cleanedName := filepath.Clean(hdr.Name)
@@ -209,7 +208,7 @@ func GetFSFromLayers(root string, layers []v1.Layer, opts ...FSOpt) ([]string, e
 				}
 
 				if err := os.RemoveAll(path); err != nil {
-					return nil, errors.Wrapf(err, "removing whiteout %s", hdr.Name)
+					return nil, fmt.Errorf("removing whiteout %s: %w", hdr.Name, err)
 				}
 
 				if !cfg.includeWhiteout {
@@ -335,7 +334,7 @@ func ExtractFile(dest string, hdr *tar.Header, cleanedName string, tr io.Reader)
 		// If so, delete it
 		if FilepathExists(path) {
 			if err := os.RemoveAll(path); err != nil {
-				return errors.Wrapf(err, "error removing %s to make way for new file.", path)
+				return fmt.Errorf("error removing %s to make way for new file.: %w", path, err)
 			}
 		}
 
@@ -385,7 +384,7 @@ func ExtractFile(dest string, hdr *tar.Header, cleanedName string, tr io.Reader)
 		// If so, delete it
 		if FilepathExists(path) {
 			if err := os.RemoveAll(path); err != nil {
-				return errors.Wrapf(err, "error removing %s to make way for new link", hdr.Name)
+				return fmt.Errorf("error removing %s to make way for new link: %w", hdr.Name, err)
 			}
 		}
 		link := filepath.Clean(filepath.Join(dest, hdr.Linkname))
@@ -403,7 +402,7 @@ func ExtractFile(dest string, hdr *tar.Header, cleanedName string, tr io.Reader)
 		// If so, delete it
 		if FilepathExists(path) {
 			if err := os.RemoveAll(path); err != nil {
-				return errors.Wrapf(err, "error removing %s to make way for new symlink", hdr.Name)
+				return fmt.Errorf("error removing %s to make way for new symlink: %w", hdr.Name, err)
 			}
 		}
 		if err := os.Symlink(hdr.Linkname, path); err != nil {
@@ -567,7 +566,7 @@ func FilepathExists(path string) bool {
 func resetFileOwnershipIfNotMatching(path string, newUID, newGID uint32) error {
 	fsInfo, err := os.Lstat(path)
 	if err != nil {
-		return errors.Wrap(err, "getting stat of present file")
+		return fmt.Errorf("getting stat of present file: %w", err)
 	}
 	stat, ok := fsInfo.Sys().(*syscall.Stat_t)
 	if !ok {
@@ -576,7 +575,7 @@ func resetFileOwnershipIfNotMatching(path string, newUID, newGID uint32) error {
 	if stat.Uid != newUID && stat.Gid != newGID {
 		err = os.Chown(path, int(newUID), int(newGID))
 		if err != nil {
-			return errors.Wrap(err, "reseting file ownership to root")
+			return fmt.Errorf("reseting file ownership to root: %w", err)
 		}
 	}
 	return nil
@@ -586,7 +585,7 @@ func resetFileOwnershipIfNotMatching(path string, newUID, newGID uint32) error {
 func CreateFile(path string, reader io.Reader, perm os.FileMode, uid uint32, gid uint32) error {
 	// Create directory path if it doesn't exist
 	if err := createParentDirectory(path, int(uid), int(gid)); err != nil {
-		return errors.Wrap(err, "creating parent dir")
+		return fmt.Errorf("creating parent dir: %w", err)
 	}
 
 	// if the file is already created with ownership other than root, reset the ownership
@@ -594,17 +593,17 @@ func CreateFile(path string, reader io.Reader, perm os.FileMode, uid uint32, gid
 		logrus.Debugf("file at %v already exists, resetting file ownership to root", path)
 		err := resetFileOwnershipIfNotMatching(path, 0, 0)
 		if err != nil {
-			return errors.Wrap(err, "reseting file ownership")
+			return fmt.Errorf("reseting file ownership: %w", err)
 		}
 	}
 
 	dest, err := os.Create(path)
 	if err != nil {
-		return errors.Wrap(err, "creating file")
+		return fmt.Errorf("creating file: %w", err)
 	}
 	defer dest.Close()
 	if _, err := io.Copy(dest, reader); err != nil {
-		return errors.Wrap(err, "copying file")
+		return fmt.Errorf("copying file: %w", err)
 	}
 	return setFilePermissions(path, perm, int(uid), int(gid))
 }
@@ -665,7 +664,7 @@ func DetermineTargetFileOwnership(fi os.FileInfo, uid, gid int64) (int64, int64)
 func CopyDir(src, dest string, context FileContext, uid, gid int64, chmod fs.FileMode, useDefaultChmod bool) ([]string, error) {
 	files, err := RelativeFiles("", src)
 	if err != nil {
-		return nil, errors.Wrap(err, "copying dir")
+		return nil, fmt.Errorf("copying dir: %w", err)
 	}
 	var copiedFiles []string
 	for _, file := range files {
@@ -676,7 +675,7 @@ func CopyDir(src, dest string, context FileContext, uid, gid int64, chmod fs.Fil
 		}
 		fi, err := os.Lstat(fullPath)
 		if err != nil {
-			return nil, errors.Wrap(err, "copying dir")
+			return nil, fmt.Errorf("copying dir: %w", err)
 		}
 		destPath := filepath.Join(dest, file)
 		if fi.IsDir() {
@@ -785,10 +784,10 @@ func getExcludedFiles(dockerfilePath, buildcontext string) ([]string, error) {
 	logrus.Infof("Using dockerignore file: %v", path)
 	contents, err := os.ReadFile(path)
 	if err != nil {
-		return nil, errors.Wrap(err, "parsing .dockerignore")
+		return nil, fmt.Errorf("parsing .dockerignore: %w", err)
 	}
 	reader := bytes.NewBuffer(contents)
-	return dockerignore.ReadAll(reader)
+	return ignorefile.ReadAll(reader)
 }
 
 // ExcludesFile returns true if the file context specified this file should be ignored.
@@ -847,11 +846,11 @@ func MkdirAllWithPermissions(path string, mode os.FileMode, uid, gid int64) erro
 	if err == nil && !info.IsDir() {
 		logrus.Tracef("Removing file because it needs to be a directory %s", path)
 		if err := os.Remove(path); err != nil {
-			return errors.Wrapf(err, "error removing %s to make way for new directory.", path)
+			return fmt.Errorf("error removing %s to make way for new directory.: %w", path, err)
 		}
 	}
 	if err != nil && !os.IsNotExist(err) {
-		return errors.Wrapf(err, "error calling stat on %s.", path)
+		return fmt.Errorf("error calling stat on %s.: %w", path, err)
 	}
 
 	if err := os.MkdirAll(path, mode); err != nil {
@@ -859,11 +858,9 @@ func MkdirAllWithPermissions(path string, mode os.FileMode, uid, gid int64) erro
 	}
 	if uid > math.MaxUint32 || gid > math.MaxUint32 {
 		// due to https://github.com/golang/go/issues/8537
-		return errors.New(
-			fmt.Sprintf(
-				"Numeric User-ID or Group-ID greater than %v are not properly supported.",
-				uint64(math.MaxUint32),
-			),
+		return fmt.Errorf(
+			"Numeric User-ID or Group-ID greater than %v are not properly supported.",
+			uint64(math.MaxUint32),
 		)
 	}
 	if err := os.Chown(path, int(uid), int(gid)); err != nil {
@@ -900,12 +897,7 @@ func setFileTimes(path string, aTime, mTime time.Time) error {
 	// We set AccessTime because its a required arg but we only care about
 	// ModTime. The file will get accessed again so AccessTime will change.
 	if err := os.Chtimes(path, aTime, mTime); err != nil {
-		return errors.Wrapf(
-			err,
-			"couldn't modify times: atime %v mtime %v",
-			aTime,
-			mTime,
-		)
+		return fmt.Errorf("couldn't modify times: atime %v mtime %v: %w", aTime, mTime, err)
 	}
 
 	return nil
@@ -964,12 +956,12 @@ func CopyFileOrSymlink(src string, destDir string, root string) error {
 	src = filepath.Join(root, src)
 	fi, err := os.Lstat(src)
 	if err != nil {
-		return errors.Wrap(err, "getting file info")
+		return fmt.Errorf("getting file info: %w", err)
 	}
 	if IsSymlink(fi) {
 		link, err := os.Readlink(src)
 		if err != nil {
-			return errors.Wrap(err, "copying file or symlink")
+			return fmt.Errorf("copying file or symlink: %w", err)
 		}
 		if err := createParentDirectory(destFile, DoNotChangeUID, DoNotChangeGID); err != nil {
 			return err
@@ -977,13 +969,13 @@ func CopyFileOrSymlink(src string, destDir string, root string) error {
 		return os.Symlink(link, destFile)
 	}
 	if err := otiai10Cpy.Copy(src, destFile, skipKanikoDir); err != nil {
-		return errors.Wrap(err, "copying file")
+		return fmt.Errorf("copying file: %w", err)
 	}
 	if err := CopyOwnership(src, destDir, root); err != nil {
-		return errors.Wrap(err, "copying ownership")
+		return fmt.Errorf("copying ownership: %w", err)
 	}
 	if err := os.Chmod(destFile, fi.Mode()); err != nil {
-		return errors.Wrap(err, "copying file mode")
+		return fmt.Errorf("copying file mode: %w", err)
 	}
 	return nil
 }
@@ -1028,7 +1020,7 @@ func CopyOwnership(src string, destDir string, root string) error {
 
 		info, err = os.Stat(path)
 		if err != nil {
-			return errors.Wrap(err, "reading ownership")
+			return fmt.Errorf("reading ownership: %w", err)
 		}
 		stat := info.Sys().(*syscall.Stat_t)
 		return os.Chown(destPath, int(stat.Uid), int(stat.Gid))
@@ -1063,11 +1055,11 @@ func createParentDirectory(path string, uid int, gid int) error {
 							logrus.Warnf("Unable to chown %s to %d:%d: %v", dir, uid, gid, err)
 						}
 					} else {
-						return errors.New(fmt.Sprintf("UID=%d but GID=-1, i.e. it is not set for %s", uid, dir))
+						return fmt.Errorf("UID=%d but GID=-1, i.e. it is not set for %s", uid, dir)
 					}
 				} else {
 					if gid != DoNotChangeGID {
-						return errors.New(fmt.Sprintf("GID=%d but UID=-1, i.e. it is not set for %s", gid, dir))
+						return fmt.Errorf("GID=%d but UID=-1, i.e. it is not set for %s", gid, dir)
 					}
 				}
 			} else if err != nil {
@@ -1089,7 +1081,7 @@ func InitIgnoreList() error {
 	ignorelist = append([]IgnoreListEntry{}, defaultIgnoreList...)
 
 	if err := DetectFilesystemIgnoreList(config.MountInfoPath); err != nil {
-		return errors.Wrap(err, "checking filesystem mount paths for ignore list")
+		return fmt.Errorf("checking filesystem mount paths for ignore list: %w", err)
 	}
 
 	return nil
@@ -1144,11 +1136,14 @@ func gowalkDir(dir string, existingPaths map[string]struct{}, changeFunc func(st
 	foundPaths := make([]string, 0)
 	deletedFiles := existingPaths // Make a reference.
 
-	callback := func(path string, ent *godirwalk.Dirent) error {
+	callback := func(path string, ent fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
 		logrus.Tracef("Analyzing path '%s'", path)
 
 		if IsInIgnoreList(path) {
-			if IsDestDir(path) {
+			if ent.IsDir() && IsDestDir(path) {
 				logrus.Tracef("Skipping paths under '%s', as it is an ignored directory", path)
 				return filepath.SkipDir
 			}
@@ -1167,11 +1162,7 @@ func gowalkDir(dir string, existingPaths map[string]struct{}, changeFunc func(st
 		return nil
 	}
 
-	if err := godirwalk.Walk(dir,
-		&godirwalk.Options{
-			Callback: callback,
-			Unsorted: true,
-		}); err != nil {
+	if err := filepath.WalkDir(dir, callback); err != nil {
 		logrus.Warnf("Error walking %s: %v", dir, err)
 	}
 
@@ -1183,33 +1174,32 @@ func GetFSInfoMap(dir string, existing map[string]os.FileInfo) (map[string]os.Fi
 	fileMap := map[string]os.FileInfo{}
 	foundPaths := []string{}
 	timer := timing.Start("Walking filesystem with Stat")
-	err := godirwalk.Walk(dir, &godirwalk.Options{
-		Callback: func(path string, ent *godirwalk.Dirent) error {
-			if CheckCleanedPathAgainstIgnoreList(path) {
-				if IsDestDir(path) {
-					logrus.Tracef("Skipping paths under %s, as it is a ignored directory", path)
-					return filepath.SkipDir
-				}
-				return nil
+	err := filepath.WalkDir(dir, func(path string, ent fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if CheckCleanedPathAgainstIgnoreList(path) {
+			if ent.IsDir() && IsDestDir(path) {
+				logrus.Tracef("Skipping paths under %s, as it is a ignored directory", path)
+				return filepath.SkipDir
 			}
-			if fi, err := os.Lstat(path); err == nil {
-				if fiPrevious, ok := existing[path]; ok {
-					// check if file changed
-					if !isSame(fiPrevious, fi) {
-						fileMap[path] = fi
-						foundPaths = append(foundPaths, path)
-					}
-				} else {
-					// new path
+			return nil
+		}
+		if fi, err := os.Lstat(path); err == nil {
+			if fiPrevious, ok := existing[path]; ok {
+				// check if file changed
+				if !isSame(fiPrevious, fi) {
 					fileMap[path] = fi
 					foundPaths = append(foundPaths, path)
 				}
+			} else {
+				// new path
+				fileMap[path] = fi
+				foundPaths = append(foundPaths, path)
 			}
-			return nil
-		},
-		Unsorted: true,
-	},
-	)
+		}
+		return nil
+	})
 	if err != nil {
 		logrus.Warnf("Error walking %s: %v", dir, err)
 	}

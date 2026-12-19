@@ -49,25 +49,29 @@ func (node *Node) Location() []Range {
 // Dump dumps the AST defined by `node` as a list of sexps.
 // Returns a string suitable for printing.
 func (node *Node) Dump() string {
-	str := strings.ToLower(node.Value)
+	var str strings.Builder
+	str.WriteString(strings.ToLower(node.Value))
 
 	if len(node.Flags) > 0 {
-		str += fmt.Sprintf(" %q", node.Flags)
+		fmt.Fprintf(&str, " %q", node.Flags)
 	}
 
 	for _, n := range node.Children {
-		str += "(" + n.Dump() + ")\n"
+		str.WriteByte('(')
+		str.WriteString(n.Dump())
+		str.WriteString(")\n")
 	}
 
 	for n := node.Next; n != nil; n = n.Next {
+		str.WriteByte(' ')
 		if len(n.Children) > 0 {
-			str += " " + n.Dump()
+			str.WriteString(n.Dump())
 		} else {
-			str += " " + strconv.Quote(n.Value)
+			str.WriteString(strconv.Quote(n.Value))
 		}
 	}
 
-	return strings.TrimSpace(str)
+	return strings.TrimSpace(str.String())
 }
 
 func (node *Node) lines(start, end int) {
@@ -132,6 +136,13 @@ var (
 	// Directives allowed to contain directives containing heredocs
 	heredocCompoundDirectives = map[string]bool{
 		command.Onbuild: true,
+	}
+
+	// Directives that parse key-value pairs but take a list of names
+	// when --unset flag is set
+	unsetCommands = map[string]bool{
+		command.Env:   true,
+		command.Label: true,
 	}
 )
 
@@ -230,6 +241,10 @@ func newNodeFromLine(line string, d *directives, comments []string) (*Node, erro
 	if fn == nil {
 		fn = parseIgnore
 	}
+	// --unset form takes a list of names instead of key-value pairs
+	if unsetCommands[strings.ToLower(cmd)] && hasUnsetFlag(flags) {
+		fn = parseNameOrNameVal
+	}
 	next, attrs, err := fn(args, d)
 	if err != nil {
 		return nil, err
@@ -243,6 +258,17 @@ func newNodeFromLine(line string, d *directives, comments []string) (*Node, erro
 		Attributes:  attrs,
 		PrevComment: comments,
 	}, nil
+}
+
+func hasUnsetFlag(flags []string) bool {
+	for _, f := range flags {
+		name, value, _ := strings.Cut(f, "=")
+		if name == "--unset" {
+			// invalid values are reported by the flag parser
+			return !strings.EqualFold(value, "false")
+		}
+	}
+	return false
 }
 
 // Result contains the bundled outputs from parsing a Dockerfile.
@@ -270,7 +296,7 @@ func (r *Result) PrintWarnings(out io.Writer) {
 		fmt.Fprintf(out, "[WARNING]: %s\n", w.Short)
 	}
 	if len(r.Warnings) > 0 {
-		fmt.Fprintf(out, "[WARNING]: Empty continuation lines will become errors in a future release.\n")
+		fmt.Fprint(out, "[WARNING]: Empty continuation lines will become errors in a future release.\n")
 	}
 }
 
@@ -367,6 +393,8 @@ func Parse(rwc io.Reader) (*Result, error) {
 			for _, heredoc := range heredocs {
 				terminator := []byte(heredoc.Name)
 				terminated := false
+				var content strings.Builder
+				content.WriteString(heredoc.Content)
 				for scanner.Scan() {
 					bytesRead := scanner.Bytes()
 					currentLine++
@@ -379,12 +407,13 @@ func Parse(rwc io.Reader) (*Result, error) {
 						terminated = true
 						break
 					}
-					heredoc.Content += string(bytesRead)
+					content.Write(bytesRead)
 				}
 				if !terminated {
 					return nil, withLocation(errors.New("unterminated heredoc"), startLine, currentLine)
 				}
 
+				heredoc.Content = content.String()
 				child.Heredocs = append(child.Heredocs, heredoc)
 			}
 		}

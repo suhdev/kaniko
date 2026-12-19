@@ -1,7 +1,7 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
-package gcp // import "go.opentelemetry.io/contrib/detectors/gcp"
+package gcp
 
 import (
 	"context"
@@ -9,23 +9,22 @@ import (
 	"os"
 
 	"cloud.google.com/go/compute/metadata"
-
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
-	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 )
 
 // GKE collects resource information of GKE computing instances.
 //
 // Deprecated: Use gcp.NewDetector() instead, which does NOT detect container, pod, and namespace attributes.
-// Set those using name using the OTEL_RESOURCE_ATTRIBUTES env var instead.
+// Set those attributes using the OTEL_RESOURCE_ATTRIBUTES environment variable instead.
 type GKE struct{}
 
 // compile time assertion that GKE implements the resource.Detector interface.
 var _ resource.Detector = (*GKE)(nil)
 
 // Detect detects associated resources when running in GKE environment.
-func (gke *GKE) Detect(ctx context.Context) (*resource.Resource, error) {
+func (*GKE) Detect(ctx context.Context) (*resource.Resource, error) {
 	gcpDetecor := GCE{}
 	gceLablRes, err := gcpDetecor.Detect(ctx)
 

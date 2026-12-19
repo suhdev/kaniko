@@ -1,14 +1,68 @@
+# Dependency update automation. Updates are grouped so that each ecosystem
+# produces a small number of PRs a week instead of one per module.
 version: 2
 updates:
 - package-ecosystem: gomod
   directory: /
+  # Keep vendor/ in sync with go.mod in the same PR.
+  vendor: true
   schedule:
     interval: weekly
+    day: monday
+  open-pull-requests-limit: 10
+  labels: [dependencies, go]
+  commit-message:
+    prefix: deps
+  groups:
+    # Cloud SDKs move together and are large.
+    cloud-sdks:
+      patterns:
+      - cloud.google.com/*
+      - google.golang.org/*
+      - github.com/aws/*
+      - github.com/Azure/*
+      - github.com/awslabs/*
+      - github.com/GoogleCloudPlatform/*
+    # The Dockerfile frontend and container libraries.
+    container:
+      patterns:
+      - github.com/moby/*
+      - github.com/containerd/*
+      - github.com/docker/*
+      - github.com/google/go-containerregistry
+      - github.com/opencontainers/*
+    golang-x:
+      patterns:
+      - golang.org/x/*
+    opentelemetry:
+      patterns:
+      - go.opentelemetry.io/*
+    # Everything else, minor and patch only; majors get their own PR.
+    go-minor-patch:
+      update-types: [minor, patch]
+
 - package-ecosystem: github-actions
   directory: /
   schedule:
     interval: weekly
+    day: monday
+  labels: [dependencies, github-actions]
+  commit-message:
+    prefix: ci
+  groups:
+    actions:
+      patterns: ['*']
+
+# Base images in deploy/Dockerfile are pinned by tag and digest; Dependabot
+# updates both. The golang tag must stay in step with the toolchain directive in go.mod.
 - package-ecosystem: docker
   directory: /deploy
   schedule:
     interval: weekly
+    day: monday
+  labels: [dependencies, docker]
+  commit-message:
+    prefix: build
+  groups:
+    base-images:
+      patterns: ['*']

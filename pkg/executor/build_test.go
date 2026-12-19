@@ -27,7 +27,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/containerd/containerd/platforms"
+	"github.com/containerd/platforms"
 	"github.com/google/go-cmp/cmp"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
@@ -1774,8 +1774,10 @@ func Test_stageBuilder_saveSnapshotToLayer(t *testing.T) {
 		args              args
 		expectedMediaType types.MediaType
 		expectedDiff      v1.Hash
-		expectedDigest    v1.Hash
-		wantErr           bool
+		// expectedDigest is the compressed digest, which depends on the Go
+		// toolchain's compress/flate output (it changed after Go 1.24).
+		expectedDigest v1.Hash
+		wantErr        bool
 	}{
 		{
 			name: "oci image",
@@ -1795,7 +1797,7 @@ func Test_stageBuilder_saveSnapshotToLayer(t *testing.T) {
 			},
 			expectedDigest: v1.Hash{
 				Algorithm: "sha256",
-				Hex:       "1dc5887a31ec6b388646be46c5f0b2036f92f4cbba50d12163a8be4074565a91",
+				Hex:       "a247167adc33731bd941a8370b43c43617de56e90d502bea42d9d8154c11aacb",
 			},
 		},
 		{
@@ -1816,7 +1818,7 @@ func Test_stageBuilder_saveSnapshotToLayer(t *testing.T) {
 			},
 			expectedDigest: v1.Hash{
 				Algorithm: "sha256",
-				Hex:       "1dc5887a31ec6b388646be46c5f0b2036f92f4cbba50d12163a8be4074565a91",
+				Hex:       "a247167adc33731bd941a8370b43c43617de56e90d502bea42d9d8154c11aacb",
 			},
 		},
 		{

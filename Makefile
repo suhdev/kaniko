@@ -79,6 +79,17 @@ test-with-coverage: test
 vet:
 	go vet ./...
 
+# Keep the govulncheck version in sync with .github/workflows/govulncheck.yaml.
+GOVULNCHECK_VERSION ?= v1.11.0
+
+.PHONY: vulncheck
+vulncheck:
+	GOFLAGS= go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
+
+.PHONY: check-reproducible
+check-reproducible:
+	./hack/check-reproducible.sh
+
 .PHONY: lint
 lint:
 	@ ./hack/linter.sh

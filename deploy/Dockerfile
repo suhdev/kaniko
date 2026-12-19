@@ -12,7 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-FROM golang:1.24 AS builder
+# Base images are pinned by digest so that a commit always builds from the same
+# inputs. Dependabot keeps the tags and digests up to date (.github/dependabot.yml).
+# The Go version must match the toolchain directive in go.mod.
+FROM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS golang
+
+FROM golang AS builder
 WORKDIR /src
 
 # This arg is passed by docker buildx & contains the target CPU architecture (e.g., amd64, arm64, etc.)
@@ -24,6 +29,8 @@ ENV GOOS=$TARGETOS
 
 ENV CGO_ENABLED=0
 ENV GOBIN=/usr/local/bin
+# -trimpath and a fixed linker configuration keep the binaries reproducible.
+ENV GOFLAGS="-mod=vendor -trimpath"
 
 # Add .docker config dir
 RUN mkdir -p /kaniko/.docker
@@ -41,13 +48,14 @@ COPY . .
 # Then submit a PR with the changes to `go.mod`, `go.sum`, and `vendor`.
 
 # Get GCR credential helper
-RUN go install github.com/GoogleCloudPlatform/docker-credential-gcr/v2
+RUN go install -ldflags="-s -w" github.com/GoogleCloudPlatform/docker-credential-gcr/v2
 
 # Get Amazon ECR credential helper
-RUN go install github.com/awslabs/amazon-ecr-credential-helper/ecr-login/cli/docker-credential-ecr-login
+RUN go install -ldflags="-s -w" github.com/awslabs/amazon-ecr-credential-helper/ecr-login/cli/docker-credential-ecr-login
 
-# Get ACR docker env credential helper
-RUN go install github.com/chrismellard/docker-credential-acr-env
+# Azure Container Registry credential helper, built from this repository
+# (pkg/creds/acr). It keeps the acr-env name for existing credHelpers entries.
+RUN go install -ldflags="-s -w" ./cmd/docker-credential-acr-env
 
 # Version information stamped into the binaries. When unset, the Makefile
 # derives it from git.
@@ -59,12 +67,12 @@ RUN \
   --mount=type=cache,target=/go/pkg \
   make VERSION="${VERSION}" COMMIT="${COMMIT}" out/executor out/warmer
 
-# Generate latest ca-certificates
-FROM debian:bookworm-slim AS certs
-RUN apt update && apt install -y ca-certificates
+# CA certificates come from the digest-pinned golang image rather than a live
+# `apt install`, so they only change when the pin changes.
+FROM golang AS certs
 
 # use musl busybox since it's staticly compiled on all platforms
-FROM busybox:musl AS busybox
+FROM busybox:1.38-musl@sha256:d08c8fa1bd2ff48a2e28bab531d5076edf66eed42730a526557206210ebe529c AS busybox
 
 FROM scratch AS kaniko-base-slim
 

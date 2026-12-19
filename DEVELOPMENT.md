@@ -77,6 +77,22 @@ To fix any `gofmt` issues, you can simply run `gofmt` with `-w` flag like this
 find . -name "*.go" | grep -v vendor/ | xargs gofmt -l -s -w
 ```
 
+### Dependencies and supply chain
+
+* Dependencies are vendored. After changing `go.mod`, run `go mod tidy` and
+  `go mod vendor`; CI fails if `vendor/` is out of sync. Dependabot opens
+  grouped weekly updates for Go modules, GitHub Actions and the base images.
+* `make vulncheck` runs [govulncheck](https://go.dev/doc/tutorial/govulncheck).
+  CI runs it on every PR and fails if the code reaches a known vulnerability.
+  The published images are scanned nightly with Trivy, and findings are
+  tracked in a single issue labelled `image-vulnerabilities`.
+* Mocks are generated with [`go.uber.org/mock`](https://github.com/uber-go/mock):
+  `go generate ./pkg/mocks/...`, then restore the license header.
+* Base images in `deploy/Dockerfile` are pinned by digest, and the images are
+  built reproducibly: `make check-reproducible` builds the executor twice from
+  scratch with `SOURCE_DATE_EPOCH` set to the commit time and checks that the
+  two image digests match. It needs Docker with buildx.
+
 ### Integration tests
 
 The integration tests live in [`integration`](./integration). They build each

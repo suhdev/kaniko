@@ -694,6 +694,348 @@ spec:
 
 #### Pushing to Azure Container Registry
 
+kaniko authenticates to Azure Container Registry (`*.azurecr.io`,
+`*.azurecr.cn`, `*.azurecr.us`) with Microsoft Entra ID. It gets an Entra ID
+token with the
+[Azure Identity library](https://learn.microsoft.com/azure/developer/go/sdk/authentication/credential-chains#defaultazurecredential-overview)
+and exchanges it for an ACR refresh token. This is built into the executor, so
+no `config.json` is needed for ACR registries.
+
+Credentials are discovered in this order:
+
+1. A service principal from the environment: `AZURE_TENANT_ID`,
+   `AZURE_CLIENT_ID` and either `AZURE_CLIENT_SECRET` or
+   `AZURE_CLIENT_CERTIFICATE_PATH`.
+2. Workload identity: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and
+   `AZURE_FEDERATED_TOKEN_FILE`, as set by the AKS workload identity webhook.
+   An inline token in `AZURE_FEDERATED_TOKEN` is also accepted.
+3. A managed identity (set `AZURE_CLIENT_ID` to choose a user-assigned one).
+4. The Azure CLI, if it is installed and logged in.
+
+For sovereign clouds, the cloud is inferred from the registry domain, or set
+`AZURE_ENVIRONMENT` to `AzureChinaCloud` or `AzureUSGovernmentCloud`.
+
+The same logic is also shipped as the `docker-credential-acr-env` binary in the
+image (it replaces the unmaintained helper of the same name, so existing
+configurations keep working). You only need it if you want to route ACR
+explicitly through a credential helper, for example:
+
+```json
+{ "credHelpers": { "mycr.azurecr.io": "acr-env" } }
+```
+
+You can mount the config as a configMap:
+
+```shell
+kubectl create configmap docker-config --from-file=<path to config.json>
+```
+
+To use a service principal, create a Kubernetes secret with the environment
+variables and expose them to the builder container:
+
+```
+AZURE_CLIENT_ID=<clientID>
+AZURE_CLIENT_SECRET=<clientSecret>
+AZURE_TENANT_ID=<tenantId>
+```
+
+The Kubernetes Pod spec should look similar to this, with the args parameters
+filled in:
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: kaniko
+spec:
+  containers:
+    - name: kaniko
+      image: ghcr.io/suhdev/kaniko/executor:latest
+      args:
+        - "--dockerfile=<path to Dockerfile within the build context>"
+        - "--context=gs://<GCS bucket>/<path to .tar.gz>"
+        - "--destination=<gcr.io/$PROJECT/$IMAGE:$TAG>"
+      volumeMounts:
+        - name: kaniko-secret
+          mountPath: /secret
+      env:
+        - name: GOOGLE_APPLICATION_CREDENTIALS
+          value: /secret/kaniko-secret.json
+  restartPolicy: Never
+  volumes:
+    - name: kaniko-secret
+      secret:
+        secretName: kaniko-secret
+```
+
+This example pulls the build context from a GCS bucket. To use a local directory
+build context, you could consider using configMaps to mount in small build
+contexts.
+
+#### Running kaniko in gVisor
+
+Running kaniko in [gVisor](https://github.com/google/gvisor) provides an
+additional security boundary. You will need to add the `--force` flag to run
+kaniko in gVisor, since currently there isn't a way to determine whether or not
+a container is running in gVisor.
+
+```shell
+docker run --runtime=runsc -v $(pwd):/workspace -v ~/.config:/root/.config \
+ghcr.io/suhdev/kaniko/executor:latest \
+--dockerfile=<path to Dockerfile> --context=/workspace \
+--destination=gcr.io/my-repo/my-image --force
+```
+
+We pass in `--runtime=runsc` to use gVisor. This example mounts the current
+directory to `/workspace` for the build context and the `~/.config` directory
+for GCR credentials.
+
+#### Running kaniko in Google Cloud Build
+
+Requirements:
+
+- A [build context](#kaniko-build-contexts)
+
+To run kaniko in GCB, add it to your build config as a build step:
+
+```yaml
+steps:
+  - name: ghcr.io/suhdev/kaniko/executor:latest
+    args:
+      [
+        "--dockerfile=<path to Dockerfile within the build context>",
+        "--context=dir://<path to build context>",
+        "--destination=<gcr.io/$PROJECT/$IMAGE:$TAG>",
+      ]
+```
+
+kaniko will build and push the final image in this build step.
+
+#### Running kaniko in Docker
+
+Requirements:
+
+- [Docker](https://docs.docker.com/install/)
+
+We can run the kaniko executor image locally in a Docker daemon to build and
+push an image from a Dockerfile.
+
+For example, when using gcloud and GCR you could run kaniko as follows:
+
+```shell
+docker run \
+    -v "$HOME"/.config/gcloud:/root/.config/gcloud \
+    -v /path/to/context:/workspace \
+    ghcr.io/suhdev/kaniko/executor:latest \
+    --dockerfile /workspace/Dockerfile \
+    --destination "gcr.io/$PROJECT_ID/$IMAGE_NAME:$TAG" \
+    --context dir:///workspace/
+```
+
+There is also a utility script [`run_in_docker.sh`](./run_in_docker.sh) that can
+be used as follows:
+
+```shell
+./run_in_docker.sh <path to Dockerfile> <path to build context> <destination of final image>
+```
+
+_NOTE: `run_in_docker.sh` expects a path to a Dockerfile relative to the
+absolute path of the build context._
+
+An example run, specifying the Dockerfile in the container directory
+`/workspace`, the build context in the local directory
+`/home/user/kaniko-project`, and a Google Container Registry as a remote image
+destination:
+
+```shell
+./run_in_docker.sh /workspace/Dockerfile /home/user/kaniko-project gcr.io/$PROJECT_ID/$TAG
+```
+
+### Caching
+
+#### Caching Layers
+
+kaniko can cache layers created by `RUN`(configured by flag
+`--cache-run-layers`) and `COPY` (configured by flag `--cache-copy-layers`)
+commands in a remote repository. Before executing a command, kaniko checks the
+cache for the layer. If it exists, kaniko will pull and extract the cached layer
+instead of executing the command. If not, kaniko will execute the command and
+then push the newly created layer to the cache.
+
+Note that kaniko cannot read layers from the cache after a cache miss: once a
+layer has not been found in the cache, all subsequent layers are built locally
+without consulting the cache.
+
+Users can opt into caching by setting the `--cache=true` flag. A remote
+repository for storing cached layers can be provided via the `--cache-repo`
+flag. If this flag isn't provided, a cached repo will be inferred from the
+`--destination` provided.
+
+#### Caching Base Images
+
+kaniko can cache images in a local directory that can be volume mounted into the
+kaniko pod. To do so, the cache must first be populated, as it is read-only. We
+provide a kaniko cache warming image at `ghcr.io/suhdev/kaniko/warmer`:
+
+```shell
+docker run -v $(pwd):/workspace ghcr.io/suhdev/kaniko/warmer:latest --cache-dir=/workspace/cache --image=<image to cache> --image=<another image to cache>
+docker run -v $(pwd):/workspace ghcr.io/suhdev/kaniko/warmer:latest --cache-dir=/workspace/cache --dockerfile=<path to dockerfile>
+docker run -v $(pwd):/workspace ghcr.io/suhdev/kaniko/warmer:latest --cache-dir=/workspace/cache --dockerfile=<path to dockerfile> --build-arg version=1.19
+```
+
+`--image` can be specified for any number of desired images. `--dockerfile` can
+be specified for the path of dockerfile for cache.These command will combined to
+cache those images by digest in a local directory named `cache`. Once the cache
+is populated, caching is opted into with the same `--cache=true` flag as above.
+The location of the local cache is provided via the `--cache-dir` flag,
+defaulting to `/cache` as with the cache warmer. See the `examples` directory
+for how to use with kubernetes clusters and persistent cache volumes.
+
+### Pushing to Different Registries
+
+kaniko uses Docker credential helpers to push images to a registry.
+
+kaniko comes with support for GCR, Docker `config.json` and Amazon ECR, but
+configuring another credential helper should allow pushing to a different
+registry.
+
+#### Pushing to Docker Hub
+
+Get your docker registry user and password encoded in base64
+
+    echo -n USER:PASSWORD | base64
+
+Create a `config.json` file with your Docker registry url and the previous
+generated base64 string
+
+**Note:** Please use v1 endpoint. See #1209 for more details
+
+```json
+{
+  "auths": {
+    "https://index.docker.io/v1/": {
+      "auth": "xxxxxxxxxxxxxxx"
+    }
+  }
+}
+```
+
+Run kaniko with the `config.json` inside `/kaniko/.docker/config.json`
+
+```shell
+docker run -ti --rm -v `pwd`:/workspace -v `pwd`/config.json:/kaniko/.docker/config.json:ro ghcr.io/suhdev/kaniko/executor:latest --dockerfile=Dockerfile --destination=yourimagename
+```
+
+#### Pushing to Google GCR
+
+To create a credentials to authenticate to Google Cloud Registry, follow these
+steps:
+
+1. Create a
+   [service account](https://console.cloud.google.com/iam-admin/serviceaccounts)
+   or in the Google Cloud Console project you want to push the final image to
+   with `Storage Admin` permissions.
+2. Download a JSON key for this service account
+3. (optional) Rename the key to `kaniko-secret.json`, if you don't rename, you
+   have to change the name used the command(in the volume part)
+4. Run the container adding the path in GOOGLE_APPLICATION_CREDENTIALS env var
+
+```shell
+docker run -ti --rm -e GOOGLE_APPLICATION_CREDENTIALS=/kaniko/config.json \
+-v `pwd`:/workspace -v `pwd`/kaniko-secret.json:/kaniko/config.json:ro ghcr.io/suhdev/kaniko/executor:latest \
+--dockerfile=Dockerfile --destination=yourimagename
+```
+
+#### Pushing to GCR using Workload Identity
+
+If you have enabled Workload Identity on your GKE cluster then you can use the
+workload identity to push built images to GCR without adding a
+`GOOGLE_APPLICATION_CREDENTIALS` in your kaniko pod specification.
+
+Learn more on how to
+[enable](https://cloud.google.com/kubernetes-engine/docs/how-to/workload-identity#enable_on_cluster)
+and
+[migrate existing apps](https://cloud.google.com/kubernetes-engine/docs/how-to/workload-identity#migrate_applications_to)
+to workload identity.
+
+To authenticate using workload identity you need to run the kaniko pod using the
+Kubernetes Service Account (KSA) bound to Google Service Account (GSA) which has
+`Storage.Admin` permissions to push images to Google Container registry.
+
+Please follow the detailed steps
+[here](https://cloud.google.com/kubernetes-engine/docs/how-to/workload-identity#authenticating_to)
+to create a Kubernetes Service Account, Google Service Account and create an IAM
+policy binding between the two to allow the Kubernetes Service account to act as
+the Google service account.
+
+To grant the Google Service account the right permission to push to GCR, run the
+following GCR command
+
+```
+gcloud projects add-iam-policy-binding $PROJECT \
+  --member=serviceAccount:[gsa-name]@${PROJECT}.iam.gserviceaccount.com \
+  --role=roles/storage.objectAdmin
+```
+
+Please ensure, kaniko pod is running in the namespace and with a Kubernetes
+Service Account.
+
+#### Pushing to Amazon ECR
+
+The Amazon ECR
+[credential helper](https://github.com/awslabs/amazon-ecr-credential-helper) is
+built into the kaniko executor image.
+
+1. Configure credentials
+
+   1. You can use instance roles when pushing to ECR from a EC2 instance or from
+      EKS, by
+      [configuring the instance role permissions](https://docs.aws.amazon.com/AmazonECR/latest/userguide/ECR_on_EKS.html)
+      (the AWS managed policy
+      `EC2InstanceProfileForImageBuilderECRContainerBuilds` provides broad
+      permissions to upload ECR images and may be used as configuration
+      baseline). Additionally, set `AWS_SDK_LOAD_CONFIG=true` as environment
+      variable within the kaniko pod. If running on an EC2 instance with an
+      instance profile, you may also need to set
+      `AWS_EC2_METADATA_DISABLED=true` for kaniko to pick up the correct
+      credentials.
+
+   2. Or you can create a Kubernetes secret for your `~/.aws/credentials` file
+      so that credentials can be accessed within the cluster. To create the
+      secret, run:
+      `shell kubectl create secret generic aws-secret --from-file=<path to .aws/credentials> `
+
+The Kubernetes Pod spec should look similar to this, with the args parameters
+filled in. Note that `aws-secret` volume mount and volume are only needed when
+using AWS credentials from a secret, not when using instance roles.
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: kaniko
+spec:
+  containers:
+    - name: kaniko
+      image: ghcr.io/suhdev/kaniko/executor:latest
+      args:
+        - "--dockerfile=<path to Dockerfile within the build context>"
+        - "--context=s3://<bucket name>/<path to .tar.gz>"
+        - "--destination=<aws_account_id.dkr.ecr.region.amazonaws.com/my-repository:my-tag>"
+      volumeMounts:
+        # when not using instance role
+        - name: aws-secret
+          mountPath: /root/.aws/
+  restartPolicy: Never
+  volumes:
+    # when not using instance role
+    - name: aws-secret
+      secret:
+        secretName: aws-secret
+```
+
+#### Pushing to Azure Container Registry
+
 An ACR
 [credential helper](https://github.com/chrismellard/docker-credential-acr-env)
 is built into the kaniko executor image, which can be used to authenticate with
@@ -739,8 +1081,9 @@ various Azure contexts such as App Service and Azure Kubernetes Service where
 the MSI endpoint will authenticate the MSI context the service is running under.
 
 The Kubernetes Pod spec should look similar to this, with the args parameters
-filled in. Note that `azure-secret` secret is only needed when using Azure
-Service Principal credentials, not when using a managed service identity.
+filled in. Note that the `azure-secret` secret is only needed when using
+service principal credentials, not with workload or managed identity, and the
+`docker-config` volume is only needed if you use a custom `config.json`.
 
 ```yaml
 apiVersion: v1

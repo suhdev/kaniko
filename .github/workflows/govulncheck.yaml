@@ -1,0 +1,34 @@
+name: govulncheck
+
+# Fails when the code calls a function with a known vulnerability. Findings in
+# dependencies that kaniko never reaches are reported but do not fail the job.
+on:
+  push:
+    branches: ['main']
+  pull_request:
+    branches: ['main']
+  schedule:
+    # Daily, so new advisories against main are noticed without a code change.
+    - cron: '30 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: govulncheck-${{ github.head_ref || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+    - name: Run govulncheck
+      # Version is set in the Makefile (GOVULNCHECK_VERSION).
+      run: make vulncheck

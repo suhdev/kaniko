@@ -18,6 +18,7 @@ package commands
 
 import (
 	"archive/tar"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -29,7 +30,6 @@ import (
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
-	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 	"github.com/suhdev/kaniko/pkg/dockerfile"
 	"github.com/suhdev/kaniko/pkg/util"

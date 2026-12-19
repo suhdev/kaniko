@@ -23,7 +23,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/pkg/errors"
 	"github.com/suhdev/kaniko/pkg/util"
 )
 
@@ -59,7 +58,7 @@ func (s *CompositeCache) AddPath(p string, context util.FileContext) error {
 	sha := sha256.New()
 	fi, err := os.Lstat(p)
 	if err != nil {
-		return errors.Wrap(err, "could not add path")
+		return fmt.Errorf("could not add path: %w", err)
 	}
 
 	if fi.Mode().IsDir() {

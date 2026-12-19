@@ -25,7 +25,6 @@ import (
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
-	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 	kConfig "github.com/suhdev/kaniko/pkg/config"
 	"github.com/suhdev/kaniko/pkg/constants"
@@ -98,35 +97,35 @@ func runCommandInExec(config *v1.Config, buildArgs *dockerfile.BuildArgs, cmdRun
 	userAndGroup := strings.Split(u, ":")
 	userStr, err := util.ResolveEnvironmentReplacement(userAndGroup[0], replacementEnvs, false)
 	if err != nil {
-		return errors.Wrapf(err, "resolving user %s", userAndGroup[0])
+		return fmt.Errorf("resolving user %s: %w", userAndGroup[0], err)
 	}
 
 	// If specified, run the command as a specific user
 	if userStr != "" {
 		cmd.SysProcAttr.Credential, err = util.SyscallCredentials(userStr)
 		if err != nil {
-			return errors.Wrap(err, "credentials")
+			return fmt.Errorf("credentials: %w", err)
 		}
 	}
 
 	env, err := addDefaultHOME(userStr, replacementEnvs)
 	if err != nil {
-		return errors.Wrap(err, "adding default HOME variable")
+		return fmt.Errorf("adding default HOME variable: %w", err)
 	}
 
 	cmd.Env = env
 
 	logrus.Infof("Running: %s", cmd.Args)
 	if err := cmd.Start(); err != nil {
-		return errors.Wrap(err, "starting command")
+		return fmt.Errorf("starting command: %w", err)
 	}
 
 	pgid, err := syscall.Getpgid(cmd.Process.Pid)
 	if err != nil {
-		return errors.Wrap(err, "getting group id for process")
+		return fmt.Errorf("getting group id for process: %w", err)
 	}
 	if err := cmd.Wait(); err != nil {
-		return errors.Wrap(err, "waiting for process to exit")
+		return fmt.Errorf("waiting for process to exit: %w", err)
 	}
 
 	//it's not an error if there are no grandchildren
@@ -213,16 +212,16 @@ func (cr *CachingRunCommand) ExecuteCommand(config *v1.Config, buildArgs *docker
 	var err error
 
 	if cr.img == nil {
-		return errors.New(fmt.Sprintf("command image is nil %v", cr.String()))
+		return fmt.Errorf("command image is nil %v", cr.String())
 	}
 
 	layers, err := cr.img.Layers()
 	if err != nil {
-		return errors.Wrap(err, "retrieving image layers")
+		return fmt.Errorf("retrieving image layers: %w", err)
 	}
 
 	if len(layers) != 1 {
-		return errors.New(fmt.Sprintf("expected %d layers but got %d", 1, len(layers)))
+		return fmt.Errorf("expected %d layers but got %d", 1, len(layers))
 	}
 
 	cr.layer = layers[0]
@@ -234,7 +233,7 @@ func (cr *CachingRunCommand) ExecuteCommand(config *v1.Config, buildArgs *docker
 		util.IncludeWhiteout(),
 	)
 	if err != nil {
-		return errors.Wrap(err, "extracting fs from image")
+		return fmt.Errorf("extracting fs from image: %w", err)
 	}
 
 	return nil

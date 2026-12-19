@@ -17,10 +17,11 @@ limitations under the License.
 package filesystem
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
-	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 	"github.com/suhdev/kaniko/pkg/config"
 	"github.com/suhdev/kaniko/pkg/util"
@@ -136,7 +137,7 @@ loop:
 	for newPath != config.RootDir {
 		fi, err := os.Lstat(newPath)
 		if err != nil {
-			return "", errors.Wrap(err, "resolvePaths: failed to lstat")
+			return "", fmt.Errorf("resolvePaths: failed to lstat: %w", err)
 		}
 
 		if util.IsSymlink(fi) {

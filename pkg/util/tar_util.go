@@ -20,6 +20,7 @@ import (
 	"archive/tar"
 	"compress/bzip2"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -28,11 +29,11 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/docker/docker/pkg/archive"
-	"github.com/docker/docker/pkg/system"
-	"github.com/pkg/errors"
+	"github.com/moby/go-archive"
+	"github.com/moby/go-archive/compression"
 	"github.com/sirupsen/logrus"
 	"github.com/suhdev/kaniko/pkg/config"
+	"golang.org/x/sys/unix"
 )
 
 // Tar knows how to write files to a tar file.
@@ -145,35 +146,61 @@ func (t *Tar) AddFileToTar(p string) error {
 
 const (
 	securityCapabilityXattr = "security.capability"
+	// paxXattrPrefix is the PAX record prefix for extended attributes, which
+	// archive/tar uses in place of the deprecated Header.Xattrs.
+	paxXattrPrefix = "SCHILY.xattr."
 )
 
 // writeSecurityXattrToTarFile writes security.capability
 // xattrs from a tar header to filesystem
 func writeSecurityXattrToTarFile(path string, hdr *tar.Header) error {
-	if hdr.Xattrs == nil {
-		return nil
-	}
-	if capability, ok := hdr.Xattrs[securityCapabilityXattr]; ok {
-		err := system.Lsetxattr(path, securityCapabilityXattr, []byte(capability), 0)
-		if err != nil && !errors.Is(err, syscall.EOPNOTSUPP) && !errors.Is(err, system.ErrNotSupportedPlatform) {
-			return errors.Wrapf(err, "failed to write %q attribute to %q", securityCapabilityXattr, path)
+	if capability, ok := hdr.PAXRecords[paxXattrPrefix+securityCapabilityXattr]; ok {
+		err := unix.Lsetxattr(path, securityCapabilityXattr, []byte(capability), 0)
+		if err != nil && !errors.Is(err, syscall.EOPNOTSUPP) {
+			return fmt.Errorf("failed to write %q attribute to %q: %w", securityCapabilityXattr, path, err)
 		}
 	}
 	return nil
 }
 
+// lgetxattr retrieves the value of the extended attribute identified by attr
+// on path without following symlinks. It returns a nil slice and nil error if
+// the attribute is not set.
+func lgetxattr(path string, attr string) ([]byte, error) {
+	// Start with a 128 byte buffer, which is enough for security.capability,
+	// and grow it if the kernel reports that the value is larger.
+	dest := make([]byte, 128)
+	sz, err := unix.Lgetxattr(path, attr, dest)
+	for errors.Is(err, unix.ERANGE) {
+		// Ask the kernel for the actual size, then retry.
+		sz, err = unix.Lgetxattr(path, attr, nil)
+		if err != nil {
+			break
+		}
+		dest = make([]byte, sz)
+		sz, err = unix.Lgetxattr(path, attr, dest)
+	}
+	if errors.Is(err, unix.ENODATA) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return dest[:sz], nil
+}
+
 // readSecurityXattrToTarHeader reads security.capability
 // xattrs from filesystem to a tar header
 func readSecurityXattrToTarHeader(path string, hdr *tar.Header) error {
-	if hdr.Xattrs == nil {
-		hdr.Xattrs = make(map[string]string)
-	}
-	capability, err := system.Lgetxattr(path, securityCapabilityXattr)
-	if err != nil && !errors.Is(err, syscall.EOPNOTSUPP) && !errors.Is(err, system.ErrNotSupportedPlatform) {
-		return errors.Wrapf(err, "failed to read %q attribute from %q", securityCapabilityXattr, path)
+	capability, err := lgetxattr(path, securityCapabilityXattr)
+	if err != nil && !errors.Is(err, syscall.EOPNOTSUPP) {
+		return fmt.Errorf("failed to read %q attribute from %q: %w", securityCapabilityXattr, path, err)
 	}
 	if capability != nil {
-		hdr.Xattrs[securityCapabilityXattr] = string(capability)
+		if hdr.PAXRecords == nil {
+			hdr.PAXRecords = make(map[string]string)
+		}
+		hdr.PAXRecords[paxXattrPrefix+securityCapabilityXattr] = string(capability)
 	}
 	return nil
 }
@@ -234,14 +261,14 @@ func UnpackLocalTarArchive(path, dest string) ([]string, error) {
 			return nil, err
 		}
 		defer file.Close()
-		if compressionLevel == archive.Gzip {
+		if compressionLevel == compression.Gzip {
 			gzr, err := gzip.NewReader(file)
 			if err != nil {
 				return nil, err
 			}
 			defer gzr.Close()
 			return UnTar(gzr, dest)
-		} else if compressionLevel == archive.Bzip2 {
+		} else if compressionLevel == compression.Bzip2 {
 			bzr := bzip2.NewReader(file)
 			return UnTar(bzr, dest)
 		}
@@ -264,7 +291,7 @@ func IsFileLocalTarArchive(src string) bool {
 	return compressed || uncompressed
 }
 
-func fileIsCompressedTar(src string) (bool, archive.Compression) {
+func fileIsCompressedTar(src string) (bool, compression.Compression) {
 	r, err := os.Open(src)
 	if err != nil {
 		return false, -1
@@ -274,7 +301,7 @@ func fileIsCompressedTar(src string) (bool, archive.Compression) {
 	if err != nil {
 		return false, -1
 	}
-	compressionLevel := archive.DetectCompression(buf)
+	compressionLevel := compression.Detect(buf)
 	return (compressionLevel > 0), compressionLevel
 }
 
