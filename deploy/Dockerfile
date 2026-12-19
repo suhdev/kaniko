@@ -49,10 +49,15 @@ RUN go install github.com/awslabs/amazon-ecr-credential-helper/ecr-login/cli/doc
 # Get ACR docker env credential helper
 RUN go install github.com/chrismellard/docker-credential-acr-env
 
+# Version information stamped into the binaries. When unset, the Makefile
+# derives it from git.
+ARG VERSION
+ARG COMMIT
+
 RUN \
   --mount=type=cache,target=/root/.cache/go-build \
   --mount=type=cache,target=/go/pkg \
-  make out/executor out/warmer
+  make VERSION="${VERSION}" COMMIT="${COMMIT}" out/executor out/warmer
 
 # Generate latest ca-certificates
 FROM debian:bookworm-slim AS certs
@@ -62,6 +67,10 @@ RUN apt update && apt install -y ca-certificates
 FROM busybox:musl AS busybox
 
 FROM scratch AS kaniko-base-slim
+
+LABEL org.opencontainers.image.source="https://github.com/suhdev/kaniko" \
+      org.opencontainers.image.description="kaniko builds container images from a Dockerfile inside a container or Kubernetes cluster" \
+      org.opencontainers.image.licenses="Apache-2.0"
 
 # Create kaniko directory with world write permission to allow non root run
 RUN --mount=from=busybox,dst=/usr/ ["busybox", "sh", "-c", "mkdir -p /kaniko && chmod 777 /kaniko"]

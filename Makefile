@@ -12,20 +12,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Bump these on release
-VERSION_MAJOR ?= 1
-VERSION_MINOR ?= 24
-VERSION_BUILD ?= 0
-
-VERSION ?= v$(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_BUILD)
-VERSION_PACKAGE = $(REPOPATH/pkg/version)
+# The version is derived from git tags (release-please creates them). It can be
+# overridden, e.g. `make VERSION=v1.2.3 out/executor` (the image build does this).
+GIT_VERSION := $(shell git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null)
+GIT_COMMIT := $(shell git rev-parse HEAD 2>/dev/null)
+GIT_SHORT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
+ifeq ($(strip $(VERSION)),)
+VERSION := $(if $(GIT_VERSION),$(GIT_VERSION),v0.0.0-dev$(if $(GIT_SHORT_COMMIT),+$(GIT_SHORT_COMMIT)))
+endif
+ifeq ($(strip $(COMMIT)),)
+COMMIT := $(GIT_COMMIT)
+endif
 
 SHELL := /bin/bash
 GOOS ?= $(shell go env GOOS)
 GOARCH ?= $(shell go env GOARCH)
-ORG := github.com/GoogleContainerTools
+ORG := github.com/suhdev
 PROJECT := kaniko
-REGISTRY?=gcr.io/kaniko-project
+REGISTRY ?= ghcr.io/suhdev/kaniko
 
 REPOPATH ?= $(ORG)/$(PROJECT)
 VERSION_PACKAGE = $(REPOPATH)/pkg/version
@@ -33,8 +37,10 @@ VERSION_PACKAGE = $(REPOPATH)/pkg/version
 GO_FILES := $(shell find . -type f -name '*.go' -not -path "./vendor/*")
 GO_LDFLAGS := '-extldflags "-static"
 GO_LDFLAGS += -X $(VERSION_PACKAGE).version=$(VERSION)
+GO_LDFLAGS += -X $(VERSION_PACKAGE).commit=$(COMMIT)
 GO_LDFLAGS += -w -s # Drop debugging symbols.
 GO_LDFLAGS += '
+GO_BUILD_FLAGS := -trimpath
 
 EXECUTOR_PACKAGE = $(REPOPATH)/cmd/executor
 WARMER_PACKAGE = $(REPOPATH)/cmd/warmer
@@ -48,10 +54,10 @@ export GOFLAGS = -mod=vendor
 
 
 out/executor: $(GO_FILES)
-	GOARCH=$(GOARCH) GOOS=$(GOOS) CGO_ENABLED=0 go build -ldflags $(GO_LDFLAGS) -o $@ $(EXECUTOR_PACKAGE)
+	GOARCH=$(GOARCH) GOOS=$(GOOS) CGO_ENABLED=0 go build $(GO_BUILD_FLAGS) -ldflags $(GO_LDFLAGS) -o $@ $(EXECUTOR_PACKAGE)
 
 out/warmer: $(GO_FILES)
-	GOARCH=$(GOARCH) GOOS=$(GOOS) CGO_ENABLED=0 go build -ldflags $(GO_LDFLAGS) -o $@ $(WARMER_PACKAGE)
+	GOARCH=$(GOARCH) GOOS=$(GOOS) CGO_ENABLED=0 go build $(GO_BUILD_FLAGS) -ldflags $(GO_LDFLAGS) -o $@ $(WARMER_PACKAGE)
 
 .PHONY: install-container-diff
 install-container-diff:
@@ -69,10 +75,27 @@ test: out/executor
 test-with-coverage: test
 	go tool cover -html=out/coverage.out
 
+.PHONY: vet
+vet:
+	go vet ./...
 
+.PHONY: lint
+lint:
+	@ ./hack/linter.sh
+
+.PHONY: version
+version:
+	@ echo $(VERSION)
+
+
+# Runs the integration suite against a local registry (localhost:5000) and a
+# fake GCS server. Only Docker (and container-diff, see install-container-diff)
+# is required. Set IMAGE_REPO/GCS_BUCKET to run against real infrastructure.
+# Use DOCKERFILE_PATTERN or RUN to narrow down what runs, e.g.
+#   make integration-test RUN=TestRun DOCKERFILE_PATTERN=Dockerfile_test_copy
 .PHONY: integration-test
 integration-test:
-	@ ./scripts/integration-test.sh
+	@ ./scripts/integration-test.sh $(if $(RUN),-run "$(RUN)")
 
 .PHONY: integration-test-run
 integration-test-run:
@@ -93,17 +116,17 @@ integration-test-misc:
 
 .PHONY: k8s-executor-build-push
 k8s-executor-build-push:
-	DOCKER_BUILDKIT=1 docker build ${BUILD_ARG} --build-arg=GOARCH=$(GOARCH) --build-arg=TARGETOS=linux -t $(REGISTRY)/executor:latest -f deploy/Dockerfile --target kaniko-executor .
+	DOCKER_BUILDKIT=1 docker build ${BUILD_ARG} --build-arg=GOARCH=$(GOARCH) --build-arg=TARGETOS=linux --build-arg=VERSION=$(VERSION) --build-arg=COMMIT=$(COMMIT) -t $(REGISTRY)/executor:latest -f deploy/Dockerfile --target kaniko-executor .
 	docker push $(REGISTRY)/executor:latest
 
 
 .PHONY: images
 images: DOCKER_BUILDKIT=1
 images:
-	docker build ${BUILD_ARG} --build-arg=TARGETARCH=$(GOARCH) --build-arg=TARGETOS=linux -t $(REGISTRY)/executor:latest -f deploy/Dockerfile --target kaniko-executor .
-	docker build ${BUILD_ARG} --build-arg=TARGETARCH=$(GOARCH) --build-arg=TARGETOS=linux -t $(REGISTRY)/executor:debug -f deploy/Dockerfile --target kaniko-debug .
-	docker build ${BUILD_ARG} --build-arg=TARGETARCH=$(GOARCH) --build-arg=TARGETOS=linux -t $(REGISTRY)/executor:slim -f deploy/Dockerfile --target kaniko-slim .
-	docker build ${BUILD_ARG} --build-arg=TARGETARCH=$(GOARCH) --build-arg=TARGETOS=linux -t $(REGISTRY)/warmer:latest -f deploy/Dockerfile --target kaniko-warmer .
+	docker build ${BUILD_ARG} --build-arg=TARGETARCH=$(GOARCH) --build-arg=TARGETOS=linux --build-arg=VERSION=$(VERSION) --build-arg=COMMIT=$(COMMIT) -t $(REGISTRY)/executor:latest -f deploy/Dockerfile --target kaniko-executor .
+	docker build ${BUILD_ARG} --build-arg=TARGETARCH=$(GOARCH) --build-arg=TARGETOS=linux --build-arg=VERSION=$(VERSION) --build-arg=COMMIT=$(COMMIT) -t $(REGISTRY)/executor:debug -f deploy/Dockerfile --target kaniko-debug .
+	docker build ${BUILD_ARG} --build-arg=TARGETARCH=$(GOARCH) --build-arg=TARGETOS=linux --build-arg=VERSION=$(VERSION) --build-arg=COMMIT=$(COMMIT) -t $(REGISTRY)/executor:slim -f deploy/Dockerfile --target kaniko-slim .
+	docker build ${BUILD_ARG} --build-arg=TARGETARCH=$(GOARCH) --build-arg=TARGETOS=linux --build-arg=VERSION=$(VERSION) --build-arg=COMMIT=$(COMMIT) -t $(REGISTRY)/warmer:latest -f deploy/Dockerfile --target kaniko-warmer .
 
 .PHONY: push
 push:
