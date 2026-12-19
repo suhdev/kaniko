@@ -5,7 +5,7 @@ metadata:
 spec:
   containers:
   - name: kaniko
-    image: gcr.io/kaniko-project/executor:latest
+    image: ghcr.io/suhdev/kaniko/executor:latest
     args: ["--dockerfile=<dockerfile>",
             "--context=<context>",
             "--destination=<destination>",
