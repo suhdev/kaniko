@@ -20,11 +20,11 @@ import (
 	"os/user"
 	"testing"
 
-	"github.com/GoogleContainerTools/kaniko/pkg/dockerfile"
+	"github.com/suhdev/kaniko/pkg/dockerfile"
 
-	"github.com/GoogleContainerTools/kaniko/testutil"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
+	"github.com/suhdev/kaniko/testutil"
 )
 
 var userTests = []struct {

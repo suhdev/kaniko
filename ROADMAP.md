@@ -1,39 +1,28 @@
-# Kaniko Project Roadmap 2024
+# kaniko Roadmap
 
-## Introduction
+This fork of the archived
+[GoogleContainerTools/kaniko](https://github.com/GoogleContainerTools/kaniko)
+is being uplifted in ten epics, executed one at a time with one pull request
+per epic. The full plan, including the problems found in the code review and
+each issue's acceptance criteria, is in [docs/uplift/PLAN.md](docs/uplift/PLAN.md).
+Progress is tracked in the
+[epic issues](https://github.com/suhdev/kaniko/issues?q=is%3Aissue+label%3Aepic).
 
-Kaniko is an open-source project designed to build container images from a Dockerfile, efficiently and securely, in environments that cannot run a Docker daemon. This roadmap outlines our strategic goals and key areas of development for 2024, aligning with our mission to enhance container building in cloud-native environments.
+| # | Epic | Priority | Depends on | Tracking |
+|---|------|----------|------------|----------|
+| 1 | Foundation: fork identity, CI and release pipeline | P0 | none | [#2](https://github.com/suhdev/kaniko/issues/2) |
+| 2 | Dependency and supply-chain modernisation | P0 | E1 | [#10](https://github.com/suhdev/kaniko/issues/10) |
+| 3 | Dockerfile frontend parity: heredocs, COPY/ADD flags, fail-fast on unsupported syntax | P1 | E2 | [#16](https://github.com/suhdev/kaniko/issues/16) |
+| 4 | `RUN --mount` support: secret, cache, bind, tmpfs, ssh | P1 | E3 | [#25](https://github.com/suhdev/kaniko/issues/25) |
+| 5 | Snapshotting and filesystem correctness and performance | P1 | E2 | [#33](https://github.com/suhdev/kaniko/issues/33) |
+| 6 | Layer caching correctness and performance | P1 | E4, E5 | [#40](https://github.com/suhdev/kaniko/issues/40) |
+| 7 | Isolation: run in any image, safer root handling, rootless exploration | P2 | E5 | [#46](https://github.com/suhdev/kaniko/issues/46) |
+| 8 | Multi-platform builds and image output | P2 | E6 | [#51](https://github.com/suhdev/kaniko/issues/51) |
+| 9 | Registry, authentication and build-context improvements | P2 | E2 | [#56](https://github.com/suhdev/kaniko/issues/56) |
+| 10 | Observability, UX and documentation | P3 | E1 | [#61](https://github.com/suhdev/kaniko/issues/61) |
 
-## Vision
+## Out of scope
 
-- **To be the leading tool for building container images via Dockerfile in cloud-native environments - prioritizing security, efficiency, compatibility, and portability.**
-
-## Strategic Goals
-
-1. **Enhanced Security**: Strengthen security measures in container image building, addressing vulnerabilities and integrating best practices.
-2. **Performance Optimization**: Improve build performance to handle large-scale and complex applications.
-3. **Ecosystem Compatibility**: Ensure compatibility and integration with a wide range of cloud-native tools and platforms.
-4. **Community Engagement**: Foster an active community, encouraging contributions, feedback, and collaboration.
-
-## Key Initiatives
-
-### Q1 & Q2 2024
-
-- **Security Automation Improvements**
-  - Add automated image vulnerability scanning and notifications
-- **Release Automation Improvements**
-  - Improve automation of Kaniko releases to ensure frequent releases with minimal overhead.
-- **CI/CD Integration Improvements**
-  - Improve integration with popular CI/CD tools (e.g. GitLab CI, Jenkins, GHA, etc.).
-
-### Q3 & Q4 2024
-
-- **Improve Docker Compatibility**
-  - Improve kaniko compatibility with docker related to edge cases where current Dockerfiles and resulting images can differ than what docker supports/generates from the same Dockerfile
-- **Performance Benchmarking**
-  - Implement a performance benchmarking system with performance test suite.
-  - Identify performance bottlenecks.
-- **Improve Layer Caching Mechanisms**
-  - Improve layer caching generally for users (eg: reduce incorrect cache misses and usage).
-- **Enhanced Documentation**
-  - Update documentation to reflect 2024 best practices and usage patterns.
+- Windows container builds (kaniko is Linux-only by design).
+- The Docker Registry v1 API.
+- `RUN --chown` (not a Docker/BuildKit feature).

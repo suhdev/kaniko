@@ -22,10 +22,10 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/GoogleContainerTools/kaniko/pkg/config"
-	"github.com/GoogleContainerTools/kaniko/testutil"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
+	"github.com/suhdev/kaniko/pkg/config"
+	"github.com/suhdev/kaniko/testutil"
 )
 
 func Test_ParseStages_ArgValueWithQuotes(t *testing.T) {

@@ -40,10 +40,10 @@ import (
 	"github.com/pkg/errors"
 	"google.golang.org/api/option"
 
-	"github.com/GoogleContainerTools/kaniko/pkg/timing"
-	"github.com/GoogleContainerTools/kaniko/pkg/util"
-	"github.com/GoogleContainerTools/kaniko/pkg/util/bucket"
-	"github.com/GoogleContainerTools/kaniko/testutil"
+	"github.com/suhdev/kaniko/pkg/timing"
+	"github.com/suhdev/kaniko/pkg/util"
+	"github.com/suhdev/kaniko/pkg/util/bucket"
+	"github.com/suhdev/kaniko/testutil"
 )
 
 var (
@@ -94,7 +94,7 @@ func getDockerMajorVersion() int {
 }
 
 func launchTests(m *testing.M) (int, error) {
-	if config.isGcrRepository() {
+	if config.gcsBucket != "" {
 		contextFilePath, err := CreateIntegrationTarball()
 		if err != nil {
 			return 1, errors.Wrap(err, "Failed to create tarball of integration files for build context")
@@ -128,6 +128,13 @@ func launchTests(m *testing.M) (int, error) {
 	}
 
 	imageBuilder = NewDockerFileBuilder()
+	if config.gcsBucket == "" {
+		// Bucket build contexts need a (real or fake) GCS bucket.
+		for _, d := range bucketContextTests {
+			log.Printf("No --bucket given; skipping %s", d)
+			imageBuilder.DockerfilesToIgnore[d] = struct{}{}
+		}
+	}
 
 	return m.Run(), nil
 }
@@ -228,7 +235,7 @@ func getBranchCommitAndURL() (branch, commit, url string) {
 		branch = strings.TrimPrefix(branch, "refs/heads/")
 	}
 	if repo == "" {
-		repo = "GoogleContainerTools/kaniko"
+		repo = "suhdev/kaniko"
 	}
 	if branch == "" {
 		branch = "main"
@@ -253,12 +260,12 @@ func testGitBuildcontextHelper(t *testing.T, repo string) {
 	// Build with docker
 	dockerImage := GetDockerImage(config.imageRepo, "Dockerfile_test_git")
 	dockerCmd := exec.Command("docker",
-		append([]string{
+		[]string{
 			"build",
 			"-t", dockerImage,
 			"-f", dockerfile,
 			repo,
-		})...)
+		}...)
 	out, err := RunCommandWithoutTest(dockerCmd)
 	if err != nil {
 		t.Errorf("Failed to build image %s with docker command %q: %s %s", dockerImage, dockerCmd.Args, err, string(out))
@@ -321,12 +328,12 @@ func TestGitBuildcontextSubPath(t *testing.T) {
 	// Build with docker
 	dockerImage := GetDockerImage(config.imageRepo, "Dockerfile_test_git")
 	dockerCmd := exec.Command("docker",
-		append([]string{
+		[]string{
 			"build",
 			"-t", dockerImage,
 			"-f", filepath.Join(integrationPath, dockerfilesPath, dockerfile),
 			repo,
-		})...)
+		}...)
 	out, err := RunCommandWithoutTest(dockerCmd)
 	if err != nil {
 		t.Errorf("Failed to build image %s with docker command %q: %s %s", dockerImage, dockerCmd.Args, err, string(out))
@@ -365,12 +372,12 @@ func TestBuildViaRegistryMirrors(t *testing.T) {
 	// Build with docker
 	dockerImage := GetDockerImage(config.imageRepo, "Dockerfile_registry_mirror")
 	dockerCmd := exec.Command("docker",
-		append([]string{
+		[]string{
 			"build",
 			"-t", dockerImage,
 			"-f", dockerfile,
 			repo,
-		})...)
+		}...)
 	out, err := RunCommandWithoutTest(dockerCmd)
 	if err != nil {
 		t.Errorf("Failed to build image %s with docker command %q: %s %s", dockerImage, dockerCmd.Args, err, string(out))
@@ -407,12 +414,12 @@ func TestBuildViaRegistryMap(t *testing.T) {
 	// Build with docker
 	dockerImage := GetDockerImage(config.imageRepo, "Dockerfile_registry_mirror")
 	dockerCmd := exec.Command("docker",
-		append([]string{
+		[]string{
 			"build",
 			"-t", dockerImage,
 			"-f", dockerfile,
 			repo,
-		})...)
+		}...)
 	out, err := RunCommandWithoutTest(dockerCmd)
 	if err != nil {
 		t.Errorf("Failed to build image %s with docker command %q: %s %s", dockerImage, dockerCmd.Args, err, string(out))
@@ -473,12 +480,12 @@ func TestKanikoDir(t *testing.T) {
 	// Build with docker
 	dockerImage := GetDockerImage(config.imageRepo, "Dockerfile_registry_mirror")
 	dockerCmd := exec.Command("docker",
-		append([]string{
+		[]string{
 			"build",
 			"-t", dockerImage,
 			"-f", dockerfile,
 			repo,
-		})...)
+		}...)
 	out, err := RunCommandWithoutTest(dockerCmd)
 	if err != nil {
 		t.Errorf("Failed to build image %s with docker command %q: %s %s", dockerImage, dockerCmd.Args, err, string(out))
@@ -516,13 +523,13 @@ func TestBuildWithLabels(t *testing.T) {
 	// Build with docker
 	dockerImage := GetDockerImage(config.imageRepo, "Dockerfile_test_label:mylabel")
 	dockerCmd := exec.Command("docker",
-		append([]string{
+		[]string{
 			"build",
 			"-t", dockerImage,
 			"-f", dockerfile,
 			"--label", testLabel,
 			repo,
-		})...)
+		}...)
 	out, err := RunCommandWithoutTest(dockerCmd)
 	if err != nil {
 		t.Errorf("Failed to build image %s with docker command %q: %s %s", dockerImage, dockerCmd.Args, err, string(out))
@@ -559,12 +566,12 @@ func TestBuildWithHTTPError(t *testing.T) {
 	// Build with docker
 	dockerImage := GetDockerImage(config.imageRepo, "Dockerfile_test_add_404")
 	dockerCmd := exec.Command("docker",
-		append([]string{
+		[]string{
 			"build",
 			"-t", dockerImage,
 			"-f", dockerfile,
 			repo,
-		})...)
+		}...)
 	out, err := RunCommandWithoutTest(dockerCmd)
 	if err == nil {
 		t.Errorf("an error was expected, got %s", string(out))
@@ -658,7 +665,6 @@ func buildImage(t *testing.T, dockerfile string, imageBuilder *DockerFileBuilder
 		t.Errorf("Error building image: %s", err)
 		t.FailNow()
 	}
-	return
 }
 
 // Build each image with kaniko twice, and then make sure they're exactly the same
@@ -1060,8 +1066,10 @@ func initIntegrationTestConfig() *integrationTestConfig {
 
 	var gcsEndpoint string
 	var disableGcsAuth bool
-	flag.StringVar(&c.gcsBucket, "bucket", "gs://kaniko-test-bucket", "The gcs bucket argument to uploaded the tar-ed contents of the `integration` dir to.")
-	flag.StringVar(&c.imageRepo, "repo", "gcr.io/kaniko-test", "The (docker) image repo to build and push images to during the test. `gcloud` must be authenticated with this repo or serviceAccount must be set.")
+	flag.StringVar(&c.gcsBucket, "bucket", "", "The gcs bucket argument to uploaded the tar-ed contents of the `integration` dir to. "+
+		"Set STORAGE_EMULATOR_HOST to use a fake GCS server instead of Google Cloud Storage. Tests that need a bucket are skipped when empty.")
+	flag.StringVar(&c.imageRepo, "repo", "localhost:5000/kaniko-test", "The (docker) image repo to build and push images to during the test. "+
+		"Defaults to a local registry (see scripts/integration-test.sh). For GCR, `gcloud` must be authenticated with this repo or serviceAccount must be set.")
 	flag.StringVar(&c.serviceAccount, "serviceAccount", "", "The path to the service account push images to GCR and upload/download files to GCS.")
 	flag.StringVar(&gcsEndpoint, "gcs-endpoint", "", "Custom endpoint for GCS. Used for local integration tests")
 	flag.BoolVar(&disableGcsAuth, "disable-gcs-auth", false, "Disable GCS Authentication. Used for local integration tests")

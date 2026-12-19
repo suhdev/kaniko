@@ -9,12 +9,27 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: unit-tests-${{ github.head_ref || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   tests:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/setup-go@0a12ed9d6a96ab950c8f026ed9f722fe0da7ef32 # v4.01
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
-        go-version: '1.22'
-    - uses: actions/checkout@b0e28b5ac45a892f91e7d036f8200cf5ed489415 # v3
-    - run: make test
+        persist-credentials: false
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+    - name: go vet
+      run: make vet
+    - name: Unit tests, boilerplate and gofmt checks
+      run: make test
+    - name: Check vendor directory is in sync
+      run: |
+        GOFLAGS= go mod vendor
+        git diff --exit-code -- go.mod go.sum vendor/
+    - name: Executor reports the fork's version
+      run: ./out/executor version | tee /dev/stderr | grep -q 'github.com/suhdev/kaniko'

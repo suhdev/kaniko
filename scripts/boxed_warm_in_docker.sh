@@ -15,7 +15,7 @@
 # limitations under the License.
 
 # Test the warmer in boxed memory conditions.
-# Attempt to run the warmer inside a container limited to 16MB of RAM. Use gcr.io/kaniko-project/warmer:latest image."
+# Attempt to run the warmer inside a container limited to 16MB of RAM. Use ghcr.io/suhdev/kaniko/warmer:latest image."
 # Example: ./boxed_warm_in_docker.sh --image debian:trixie-slim
 # 
 set -e
@@ -23,7 +23,7 @@ set -e
 rc=0
 docker run \
 	--memory=16m --memory-swappiness=0 \
-        gcr.io/kaniko-project/warmer:latest \
+        ghcr.io/suhdev/kaniko/warmer:latest \
 	"$@" || rc=$?
 	
 >&2 echo "RC=$rc"

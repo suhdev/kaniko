@@ -1,5 +1,7 @@
 name: Integration tests
 
+# Runs entirely on the GitHub runner: images are pushed to a local registry
+# and bucket contexts use a fake GCS server, so no cloud credentials are needed.
 on:
   push:
     branches: ['main']
@@ -9,12 +11,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: integration-tests-${{ github.head_ref || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   tests:
     runs-on: ubuntu-latest
     env:
-      IMAGE_REPO: 'localhost:5000'
-      REGISTRY: 'localhost:5000'
+      # The integration suite compares kaniko with the classic docker builder.
       DOCKER_BUILDKIT: '0'
     strategy:
       fail-fast: false
@@ -27,16 +32,22 @@ jobs:
 
     steps:
     - name: Maximize build space
-      uses: AdityaGarg8/remove-unwanted-software@v4
+      uses: AdityaGarg8/remove-unwanted-software@90e01b21170618765a73370fcc3abbd1684a7793 # v5
       with:
         remove-android: 'true'
         remove-dotnet: 'true'
         remove-haskell: 'true'
-    - uses: actions/setup-go@0a12ed9d6a96ab950c8f026ed9f722fe0da7ef32 # v5.0.2
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
-        go-version: '1.22'
-    - uses: actions/checkout@b0e28b5ac45a892f91e7d036f8200cf5ed489415 # v3
-    - uses: docker/setup-buildx-action@4fd812986e6c8c2a69e18311145f9371337f27d4 # v1
+        persist-credentials: false
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-    - run: make install-container-diff k3s-setup
+    - run: make install-container-diff
+    - if: contains(matrix.make-target, 'k8s')
+      run: make k3s-setup
     - run: make ${{ matrix.make-target }}
+      env:
+        REGISTRY: localhost:5000

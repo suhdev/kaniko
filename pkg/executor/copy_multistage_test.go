@@ -23,9 +23,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/GoogleContainerTools/kaniko/pkg/config"
-	"github.com/GoogleContainerTools/kaniko/pkg/constants"
-	"github.com/GoogleContainerTools/kaniko/testutil"
+	"github.com/suhdev/kaniko/pkg/config"
+	"github.com/suhdev/kaniko/pkg/constants"
+	"github.com/suhdev/kaniko/testutil"
 )
 
 func readDirectory(dirName string) ([]fs.FileInfo, error) {

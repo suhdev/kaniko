@@ -25,10 +25,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/GoogleContainerTools/kaniko/pkg/config"
-	"github.com/GoogleContainerTools/kaniko/pkg/util"
-	"github.com/GoogleContainerTools/kaniko/testutil"
 	"github.com/pkg/errors"
+	"github.com/suhdev/kaniko/pkg/config"
+	"github.com/suhdev/kaniko/pkg/util"
+	"github.com/suhdev/kaniko/testutil"
 )
 
 func TestSnapshotFSFileChange(t *testing.T) {

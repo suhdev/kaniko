@@ -31,9 +31,9 @@ import (
 	"time"
 
 	"cloud.google.com/go/storage"
-	"github.com/GoogleContainerTools/kaniko/pkg/timing"
-	"github.com/GoogleContainerTools/kaniko/pkg/util"
-	"github.com/GoogleContainerTools/kaniko/pkg/util/bucket"
+	"github.com/suhdev/kaniko/pkg/timing"
+	"github.com/suhdev/kaniko/pkg/util"
+	"github.com/suhdev/kaniko/pkg/util/bucket"
 )
 
 const (
@@ -229,6 +229,11 @@ func NewDockerFileBuilder() *DockerFileBuilder {
 }
 
 func addServiceAccountFlags(flags []string, serviceAccount string) []string {
+	// Forward the fake GCS server endpoint (if any) to the kaniko container so
+	// that bucket build contexts can be tested without Google Cloud.
+	if emulator := os.Getenv("STORAGE_EMULATOR_HOST"); emulator != "" {
+		flags = append(flags, "-e", "STORAGE_EMULATOR_HOST="+emulator)
+	}
 	if len(serviceAccount) > 0 {
 		flags = append(flags, "-e",
 			"GOOGLE_APPLICATION_CREDENTIALS=/secret/"+filepath.Base(serviceAccount),
@@ -350,7 +355,7 @@ func populateVolumeCache() error {
 	_, ex, _, _ := runtime.Caller(0)
 	cwd := filepath.Dir(ex)
 	warmerCmd := exec.Command("docker",
-		append([]string{
+		[]string{
 			"run", "--net=host",
 			"-d",
 			"-v", os.Getenv("HOME") + "/.config/gcloud:/root/.config/gcloud",
@@ -358,8 +363,7 @@ func populateVolumeCache() error {
 			WarmerImage,
 			"-c", cacheDir,
 			"-i", baseImageToCache,
-		},
-		)...,
+		}...,
 	)
 
 	if _, err := RunCommandWithoutTest(warmerCmd); err != nil {
@@ -397,9 +401,7 @@ func (d *DockerFileBuilder) buildCachedImage(config *integrationTestConfig, cach
 		cacheFlag,
 		"--cache-repo", cacheRepo,
 		"--cache-dir", cacheDir)
-	for _, v := range args {
-		dockerRunFlags = append(dockerRunFlags, v)
-	}
+	dockerRunFlags = append(dockerRunFlags, args...)
 	kanikoCmd := exec.Command("docker", dockerRunFlags...)
 
 	_, err := RunCommandWithoutTest(kanikoCmd)
@@ -418,13 +420,12 @@ func (d *DockerFileBuilder) buildRelativePathsImage(imageRepo, dockerfile, servi
 	kanikoImage := GetKanikoImage(imageRepo, "test_relative_"+dockerfile)
 
 	dockerCmd := exec.Command("docker",
-		append([]string{
+		[]string{
 			"build",
 			"-t", dockerImage,
 			"-f", dockerfile,
 			"./context",
-		},
-		)...,
+		}...,
 	)
 
 	timer := timing.Start(dockerfile + "_docker")

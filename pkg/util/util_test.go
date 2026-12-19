@@ -22,7 +22,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/GoogleContainerTools/kaniko/testutil"
+	"github.com/suhdev/kaniko/testutil"
 )
 
 func TestGetInputFrom(t *testing.T) {

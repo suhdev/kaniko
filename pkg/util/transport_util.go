@@ -25,8 +25,8 @@ import (
 
 	"net/http"
 
-	"github.com/GoogleContainerTools/kaniko/pkg/config"
 	"github.com/sirupsen/logrus"
+	"github.com/suhdev/kaniko/pkg/config"
 )
 
 type CertPool interface {

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/suhdev/kaniko/security/advisories/new
+    about: Please report vulnerabilities privately, not as public issues.
+  - name: Uplift roadmap
+    url: https://github.com/suhdev/kaniko/blob/main/ROADMAP.md
+    about: Check whether your request is already covered by a planned epic.

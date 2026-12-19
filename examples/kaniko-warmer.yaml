@@ -5,7 +5,7 @@ metadata:
 spec:
   containers:
   - name: kaniko-warmer
-    image: gcr.io/kaniko-project/warmer:latest
+    image: ghcr.io/suhdev/kaniko/warmer:latest
     args: ["--cache-dir=/cache",
            "--image=gcr.io/google-appengine/debian9"]
     volumeMounts:

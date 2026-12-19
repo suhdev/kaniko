@@ -38,13 +38,13 @@ if [[ $destination == *"gcr"* ]]; then
     docker run \
         -v "$HOME"/.config/gcloud:/root/.config/gcloud \
         -v "$context":/workspace \
-        gcr.io/kaniko-project/executor:latest \
+        ghcr.io/suhdev/kaniko/executor:latest \
         --dockerfile "${dockerfile}" --destination "${destination}" --context dir:///workspace/ \
         --cache="${cache}"
 else
     docker run \
         -v "$context":/workspace \
-        gcr.io/kaniko-project/executor:latest \
+        ghcr.io/suhdev/kaniko/executor:latest \
         --dockerfile "${dockerfile}" --destination "${destination}" --context dir:///workspace/ \
         --cache="${cache}"
 fi

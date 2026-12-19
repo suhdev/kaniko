@@ -1,19 +1,43 @@
-# 🧊 This project is archived and no longer developed or maintained. 🧊
-
-The code remains available for historic purposes.
-
-The README as of the archival date remains unchanged below for historic purposes.
-
------
-
 # kaniko - Build Images In Kubernetes
 
-## 🚨NOTE: kaniko is not an officially supported Google product🚨
+[![Unit tests](https://github.com/suhdev/kaniko/actions/workflows/unit-tests.yaml/badge.svg)](https://github.com/suhdev/kaniko/actions/workflows/unit-tests.yaml)
+[![Lint](https://github.com/suhdev/kaniko/actions/workflows/lint.yaml/badge.svg)](https://github.com/suhdev/kaniko/actions/workflows/lint.yaml)
+[![Integration tests](https://github.com/suhdev/kaniko/actions/workflows/integration-tests.yaml/badge.svg)](https://github.com/suhdev/kaniko/actions/workflows/integration-tests.yaml)
+[![Build images](https://github.com/suhdev/kaniko/actions/workflows/images.yaml/badge.svg)](https://github.com/suhdev/kaniko/actions/workflows/images.yaml)
 
-[![Unit tests](https://github.com/GoogleContainerTools/kaniko/actions/workflows/unit-tests.yaml/badge.svg)](https://github.com/GoogleContainerTools/kaniko/actions/workflows/unit-tests.yaml)
-[![Integration tests](https://github.com/GoogleContainerTools/kaniko/actions/workflows/integration-tests.yaml/badge.svg)](https://github.com/GoogleContainerTools/kaniko/actions/workflows/integration-tests.yaml)
-[![Build images](https://github.com/GoogleContainerTools/kaniko/actions/workflows/images.yaml/badge.svg)](https://github.com/GoogleContainerTools/kaniko/actions/workflows/images.yaml)
-[![Go Report Card](https://goreportcard.com/badge/github.com/GoogleContainerTools/kaniko)](https://goreportcard.com/report/github.com/GoogleContainerTools/kaniko)
+> [!NOTE]
+> This is a maintained fork of
+> [GoogleContainerTools/kaniko](https://github.com/GoogleContainerTools/kaniko),
+> which was archived in June 2025. It is **not** an official Google product and
+> is not affiliated with Google.
+
+## About this fork
+
+- **Images** are published to the GitHub Container Registry:
+
+  | Image | Tags |
+  | --- | --- |
+  | `ghcr.io/suhdev/kaniko/executor` | `latest`, `vX.Y.Z`, `debug`, `vX.Y.Z-debug`, `slim`, `vX.Y.Z-slim` |
+  | `ghcr.io/suhdev/kaniko/warmer` | `latest`, `vX.Y.Z` |
+
+  Images are built for `linux/amd64`, `linux/arm64`, `linux/s390x` and
+  `linux/ppc64le` (no `ppc64le` for `debug`), signed keylessly with
+  [cosign](https://github.com/sigstore/cosign), and carry SPDX SBOM and SLSA
+  provenance attestations (see
+  [Verifying Signed Kaniko Images](#verifying-signed-kaniko-images)).
+  Every commit to `main` is also published as `<git sha>`, `<git sha>-debug`
+  and `<git sha>-slim`.
+- **Migrating from upstream:** replace `ghcr.io/suhdev/kaniko/executor` with
+  `ghcr.io/suhdev/kaniko/executor` and `ghcr.io/suhdev/kaniko/warmer` with
+  `ghcr.io/suhdev/kaniko/warmer`. Flags and behaviour are unchanged unless the
+  [CHANGELOG](CHANGELOG.md) says otherwise. The first fork release is v1.25.0.
+- **Go module:** `github.com/suhdev/kaniko`.
+- **Support policy:** only the latest minor release receives fixes, including
+  security fixes. Report bugs and feature requests as
+  [GitHub issues](https://github.com/suhdev/kaniko/issues) and
+  vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+- **Roadmap:** the fork is being uplifted epic by epic; see
+  [ROADMAP.md](ROADMAP.md) and the [uplift plan](docs/uplift/PLAN.md).
 
 ![kaniko logo](logo/Kaniko-Logo.png)
 
@@ -25,17 +49,9 @@ Dockerfile completely in userspace. This enables building container images in
 environments that can't easily or securely run a Docker daemon, such as a
 standard Kubernetes cluster.
 
-kaniko is meant to be run as an image: `gcr.io/kaniko-project/executor`. We do
+kaniko is meant to be run as an image: `ghcr.io/suhdev/kaniko/executor`. We do
 **not** recommend running the kaniko executor binary in another image, as it
 might not work as you expect - see [Known Issues](#known-issues).
-
-We'd love to hear from you! Join us on
-[#kaniko Kubernetes Slack](https://kubernetes.slack.com/messages/CQDCHGX7Y/)
-
-:mega: **Please fill out our
-[quick 5-question survey](https://forms.gle/HhZGEM33x4FUz9Qa6)** so that we can
-learn how satisfied you are with kaniko, and what improvements we should make.
-Thank you! :dancers:
 
 _If you are interested in contributing to kaniko, see
 [DEVELOPMENT.md](DEVELOPMENT.md) and [CONTRIBUTING.md](CONTRIBUTING.md)._
@@ -135,7 +151,7 @@ _If you are interested in contributing to kaniko, see
       - [Merging the Container Manifests](#merging-the-container-manifests)
       - [On the Note of Adding Versioned Tags](#on-the-note-of-adding-versioned-tags)
   - [Comparison with Other Tools](#comparison-with-other-tools)
-  - [Community](#community-1)
+  - [Contributing](#contributing)
   - [Limitations](#limitations)
     - [mtime and snapshotting](#mtime-and-snapshotting)
   - [References](#references)
@@ -144,8 +160,8 @@ _If you are interested in contributing to kaniko, see
 
 ## Community
 
-We'd love to hear from you! Join
-[#kaniko on Kubernetes Slack](https://kubernetes.slack.com/messages/CQDCHGX7Y/)
+Questions, bugs and feature requests:
+[GitHub issues](https://github.com/suhdev/kaniko/issues).
 
 ## How does kaniko work?
 
@@ -285,7 +301,7 @@ Input data, using docker:
 
 ```shell
 echo -e 'FROM alpine \nRUN echo "created from standard input"' > Dockerfile | tar -cf - Dockerfile | gzip -9 | docker run \
-  --interactive -v $(pwd):/workspace gcr.io/kaniko-project/executor:latest \
+  --interactive -v $(pwd):/workspace ghcr.io/suhdev/kaniko/executor:latest \
   --context tar://stdin \
   --destination=<gcr.io/$project/$image:$tag>
 ```
@@ -297,14 +313,14 @@ completely dockerless:
 ```shell
 echo -e 'FROM alpine \nRUN echo "created from standard input"' > Dockerfile | tar -cf - Dockerfile | gzip -9 | kubectl run kaniko \
 --rm --stdin=true \
---image=gcr.io/kaniko-project/executor:latest --restart=Never \
+--image=ghcr.io/suhdev/kaniko/executor:latest --restart=Never \
 --overrides='{
   "apiVersion": "v1",
   "spec": {
     "containers": [
       {
         "name": "kaniko",
-        "image": "gcr.io/kaniko-project/executor:latest",
+        "image": "ghcr.io/suhdev/kaniko/executor:latest",
         "stdin": true,
         "stdinOnce": true,
         "args": [
@@ -392,7 +408,7 @@ metadata:
 spec:
   containers:
     - name: kaniko
-      image: gcr.io/kaniko-project/executor:latest
+      image: ghcr.io/suhdev/kaniko/executor:latest
       args:
         - "--dockerfile=<path to Dockerfile within the build context>"
         - "--context=gs://<GCS bucket>/<path to .tar.gz>"
@@ -423,7 +439,7 @@ a container is running in gVisor.
 
 ```shell
 docker run --runtime=runsc -v $(pwd):/workspace -v ~/.config:/root/.config \
-gcr.io/kaniko-project/executor:latest \
+ghcr.io/suhdev/kaniko/executor:latest \
 --dockerfile=<path to Dockerfile> --context=/workspace \
 --destination=gcr.io/my-repo/my-image --force
 ```
@@ -442,7 +458,7 @@ To run kaniko in GCB, add it to your build config as a build step:
 
 ```yaml
 steps:
-  - name: gcr.io/kaniko-project/executor:latest
+  - name: ghcr.io/suhdev/kaniko/executor:latest
     args:
       [
         "--dockerfile=<path to Dockerfile within the build context>",
@@ -468,7 +484,7 @@ For example, when using gcloud and GCR you could run kaniko as follows:
 docker run \
     -v "$HOME"/.config/gcloud:/root/.config/gcloud \
     -v /path/to/context:/workspace \
-    gcr.io/kaniko-project/executor:latest \
+    ghcr.io/suhdev/kaniko/executor:latest \
     --dockerfile /workspace/Dockerfile \
     --destination "gcr.io/$PROJECT_ID/$IMAGE_NAME:$TAG" \
     --context dir:///workspace/
@@ -517,12 +533,12 @@ flag. If this flag isn't provided, a cached repo will be inferred from the
 
 kaniko can cache images in a local directory that can be volume mounted into the
 kaniko pod. To do so, the cache must first be populated, as it is read-only. We
-provide a kaniko cache warming image at `gcr.io/kaniko-project/warmer`:
+provide a kaniko cache warming image at `ghcr.io/suhdev/kaniko/warmer`:
 
 ```shell
-docker run -v $(pwd):/workspace gcr.io/kaniko-project/warmer:latest --cache-dir=/workspace/cache --image=<image to cache> --image=<another image to cache>
-docker run -v $(pwd):/workspace gcr.io/kaniko-project/warmer:latest --cache-dir=/workspace/cache --dockerfile=<path to dockerfile>
-docker run -v $(pwd):/workspace gcr.io/kaniko-project/warmer:latest --cache-dir=/workspace/cache --dockerfile=<path to dockerfile> --build-arg version=1.19
+docker run -v $(pwd):/workspace ghcr.io/suhdev/kaniko/warmer:latest --cache-dir=/workspace/cache --image=<image to cache> --image=<another image to cache>
+docker run -v $(pwd):/workspace ghcr.io/suhdev/kaniko/warmer:latest --cache-dir=/workspace/cache --dockerfile=<path to dockerfile>
+docker run -v $(pwd):/workspace ghcr.io/suhdev/kaniko/warmer:latest --cache-dir=/workspace/cache --dockerfile=<path to dockerfile> --build-arg version=1.19
 ```
 
 `--image` can be specified for any number of desired images. `--dockerfile` can
@@ -565,7 +581,7 @@ generated base64 string
 Run kaniko with the `config.json` inside `/kaniko/.docker/config.json`
 
 ```shell
-docker run -ti --rm -v `pwd`:/workspace -v `pwd`/config.json:/kaniko/.docker/config.json:ro gcr.io/kaniko-project/executor:latest --dockerfile=Dockerfile --destination=yourimagename
+docker run -ti --rm -v `pwd`:/workspace -v `pwd`/config.json:/kaniko/.docker/config.json:ro ghcr.io/suhdev/kaniko/executor:latest --dockerfile=Dockerfile --destination=yourimagename
 ```
 
 #### Pushing to Google GCR
@@ -584,7 +600,7 @@ steps:
 
 ```shell
 docker run -ti --rm -e GOOGLE_APPLICATION_CREDENTIALS=/kaniko/config.json \
--v `pwd`:/workspace -v `pwd`/kaniko-secret.json:/kaniko/config.json:ro gcr.io/kaniko-project/executor:latest \
+-v `pwd`:/workspace -v `pwd`/kaniko-secret.json:/kaniko/config.json:ro ghcr.io/suhdev/kaniko/executor:latest \
 --dockerfile=Dockerfile --destination=yourimagename
 ```
 
@@ -659,7 +675,7 @@ metadata:
 spec:
   containers:
     - name: kaniko
-      image: gcr.io/kaniko-project/executor:latest
+      image: ghcr.io/suhdev/kaniko/executor:latest
       args:
         - "--dockerfile=<path to Dockerfile within the build context>"
         - "--context=s3://<bucket name>/<path to .tar.gz>"
@@ -734,7 +750,7 @@ metadata:
 spec:
   containers:
     - name: kaniko
-      image: gcr.io/kaniko-project/executor:latest
+      image: ghcr.io/suhdev/kaniko/executor:latest
       args:
         - "--dockerfile=<path to Dockerfile within the build context>"
         - "--context=s3://<bucket name>/<path to .tar.gz>"
@@ -781,7 +797,7 @@ For example, for Artifactory cloud users, the docker registry should be:
 
 Run kaniko with the `config.json` inside `/kaniko/.docker/config.json`
 
-    docker run -ti --rm -v `pwd`:/workspace -v `pwd`/config.json:/kaniko/.docker/config.json:ro gcr.io/kaniko-project/executor:latest --dockerfile=Dockerfile --destination=yourimagename
+    docker run -ti --rm -v `pwd`:/workspace -v `pwd`/config.json:/kaniko/.docker/config.json:ro ghcr.io/suhdev/kaniko/executor:latest --dockerfile=Dockerfile --destination=yourimagename
 
 After the image is uploaded, using the JFrog CLI, you can
 [collect](https://www.jfrog.com/confluence/display/CLI/CLI+for+JFrog+Artifactory#CLIforJFrogArtifactory-PushingDockerImagesUsingKaniko)
@@ -831,8 +847,8 @@ Set this flag to specify a remote repository that will be used to store cached
 layers.
 
 If this flag is not provided, a cache repo will be inferred from the
-`--destination` flag. If `--destination=gcr.io/kaniko-project/test`, then cached
-layers will be stored in `gcr.io/kaniko-project/test/cache`.
+`--destination` flag. If `--destination=gcr.io/my-project/test`, then cached
+layers will be stored in `gcr.io/my-project/test/cache`.
 
 _This flag must be used in conjunction with the `--cache=true` flag._
 
@@ -1175,13 +1191,13 @@ delay of 1 second. Defaults to 0`.
 ### Debug Image
 
 The kaniko executor image is based on scratch and doesn't contain a shell. We
-provide `gcr.io/kaniko-project/executor:debug`, a debug image which consists of
+provide `ghcr.io/suhdev/kaniko/executor:debug`, a debug image which consists of
 the kaniko executor image along with a busybox shell to enter.
 
 You can launch the debug image with a shell entrypoint:
 
 ```shell
-docker run -it --entrypoint=/busybox/sh gcr.io/kaniko-project/executor:debug
+docker run -it --entrypoint=/busybox/sh ghcr.io/suhdev/kaniko/executor:debug
 ```
 
 ## Security
@@ -1213,21 +1229,32 @@ to create or update security policies on your cluster.
 
 ### Verifying Signed Kaniko Images
 
-kaniko images are signed for versions >= 1.5.2 using
-[cosign](https://github.com/sigstore/cosign)!
+Images published by this fork are signed keylessly with
+[cosign](https://github.com/sigstore/cosign) using the GitHub Actions OIDC
+identity of the release workflow, so there is no public key to distribute.
 
-To verify a public image, install [cosign](https://github.com/sigstore/cosign)
-and use the provided [public key](cosign.pub):
-
+```shell
+cosign verify ghcr.io/suhdev/kaniko/executor:latest \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github.com/suhdev/kaniko/\.github/workflows/(images|release)\.yaml@refs/(heads/main|tags/v.*)$'
 ```
-$ cat cosign.pub
------BEGIN PUBLIC KEY-----
-MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE9aAfAcgAxIFMTstJUv8l/AMqnSKw
-P+vLu3NnnBDHCfREQpV/AJuiZ1UtgGpFpHlJLCNPmFkzQTnfyN5idzNl6Q==
------END PUBLIC KEY-----
 
-$ cosign verify -key ./cosign.pub gcr.io/kaniko-project/executor:latest
-```
+Each image also carries:
+
+- an SPDX SBOM attestation, signed with the same identity:
+  `cosign verify-attestation --type spdxjson <same flags as above> ghcr.io/suhdev/kaniko/executor:latest`
+- a SLSA build provenance attestation:
+  `gh attestation verify oci://ghcr.io/suhdev/kaniko/executor:latest --repo suhdev/kaniko`
+- BuildKit SBOM and provenance attestations:
+  `docker buildx imagetools inspect ghcr.io/suhdev/kaniko/executor:latest --format '{{ json .SBOM }}'`
+
+Release binaries (`executor-linux-<arch>`, `warmer-linux-<arch>`) are attached to
+each [GitHub release](https://github.com/suhdev/kaniko/releases) with a
+`checksums.txt` and can be verified with
+`gh attestation verify <file> --repo suhdev/kaniko`.
+
+Images published by upstream (`gcr.io/kaniko-project/*`, up to v1.24.0) were
+signed with a different key and are not covered by this fork.
 
 ## Kaniko Builds - Profiling
 
@@ -1236,7 +1263,7 @@ function calls using [Slow Jam](https://github.com/google/slowjam) To start
 profiling,
 
 1. Add an environment variable `STACKLOG_PATH` to your
-   [pod definition](https://github.com/GoogleContainerTools/kaniko/blob/master/examples/pod-build-profile.yaml#L15).
+   [pod definition](https://github.com/suhdev/kaniko/blob/main/examples/pod-build-profile.yaml#L15).
 2. If you are using the kaniko `debug` image, you can copy the file in the
    `pre-stop` container lifecycle hook.
 
@@ -1274,7 +1301,7 @@ The following conditions must be met:
    ([GitHub](https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/about-self-hosted-runners),[GitLab](https://docs.gitlab.com/runner/register/).
 2. Kaniko needs to be able to run on the desired architectures. At the time of
    writing, the official Kaniko container supports
-   [linux/amd64, linux/arm64, linux/s390x and linux/ppc64le (not on \*-debug images)](https://github.com/GoogleContainerTools/kaniko/blob/main/.github/workflows/images.yaml).
+   [linux/amd64, linux/arm64, linux/s390x and linux/ppc64le (not on \*-debug images)](https://github.com/suhdev/kaniko/blob/main/.github/workflows/images.yaml).
 3. The container registry of your choice must be OCIv1 or Docker v2.2
    compatible.
 
@@ -1307,7 +1334,7 @@ build-container:
     # run each build on a suitable, preconfigured runner (must match the target architecture)
     - runner-${ARCH}
   image:
-    name: gcr.io/kaniko-project/executor:debug
+    name: ghcr.io/suhdev/kaniko/executor:debug
     entrypoint: [""]
   script:
     # build the container image for the current arch using kaniko
@@ -1442,12 +1469,9 @@ for a subset of images. These can be thought of as a special-case "fast path"
 that can be used in conjunction with the support for general Dockerfiles kaniko
 provides.
 
-## Community
+## Contributing
 
-[kaniko-users](https://groups.google.com/forum/#!forum/kaniko-users) Google
-group
-
-To Contribute to kaniko, see [DEVELOPMENT.md](DEVELOPMENT.md) and
+To contribute to kaniko, see [DEVELOPMENT.md](DEVELOPMENT.md) and
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Limitations
@@ -1470,7 +1494,7 @@ changes to a file are made and when the `mtime` is updated. This means:
 
 _Note that these issues are currently theoretical only. If you see this issue
 occur, please
-[open an issue](https://github.com/GoogleContainerTools/kaniko/issues)._
+[open an issue](https://github.com/suhdev/kaniko/issues)._
 
 ### Dockerfile commands `--chown` support
 Kaniko currently supports `COPY --chown` and `ADD --chown` Dockerfile command. It does not support `RUN --chown`.

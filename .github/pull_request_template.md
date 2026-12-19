@@ -1,36 +1,24 @@
-<!-- 🎉🎉🎉 Thank you for the PR!!! 🎉🎉🎉 -->
+<!--
+The pull request title becomes the squash commit and the changelog entry, so it
+must follow Conventional Commits, e.g. `feat: ...`, `fix(cache): ...`, `docs: ...`.
+See CONTRIBUTING.md.
+-->
 
-
-Fixes #<issue number> _in case of a bug fix, this should point to a bug and any other related issue(s)_
+Fixes #<issue number>
 
 **Description**
 
-<!-- Describe your changes here- ideally you can get that description straight from
-your descriptive commit message(s)! -->
+<!-- What does this change and why? -->
 
 **Submitter Checklist**
 
-These are the criteria that every PR should meet, please check them off as you
-review them:
-
-- [ ] Includes [unit tests](../DEVELOPMENT.md#creating-a-pr)
-- [ ] Adds integration tests if needed.
-
-_See [the contribution guide](../CONTRIBUTING.md) for more details._
-
+- [ ] PR title follows [Conventional Commits](../CONTRIBUTING.md#commit-messages)
+- [ ] Includes [unit tests](../DEVELOPMENT.md#unit-tests)
+- [ ] Adds [integration tests](../DEVELOPMENT.md#integration-tests) if needed
+- [ ] Updates documentation for user-visible changes
+- [ ] `make vet lint test` passes locally
 
 **Reviewer Notes**
 
-- [ ] The code flow looks good. 
+- [ ] The code flow looks good.
 - [ ] Unit tests and or integration tests added.
-
-
-**Release Notes**
-
-Describe any changes here so maintainer can include it in the release notes, or delete this block.
-
-```
-Examples of user facing changes:
-- kaniko adds a new flag `--registry-repo` to override registry
-
-```

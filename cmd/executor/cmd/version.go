@@ -19,8 +19,8 @@ package cmd
 import (
 	"fmt"
 
-	"github.com/GoogleContainerTools/kaniko/pkg/version"
 	"github.com/spf13/cobra"
+	"github.com/suhdev/kaniko/pkg/version"
 )
 
 func init() {
@@ -31,6 +31,6 @@ var versionCmd = &cobra.Command{
 	Use:   "version",
 	Short: "Print the version number of kaniko",
 	Run: func(cmd *cobra.Command, args []string) {
-		fmt.Println("Kaniko version : ", version.Version())
+		fmt.Println("Kaniko version : ", version.String())
 	},
 }

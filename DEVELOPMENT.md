@@ -22,26 +22,20 @@ When you're ready, you can [create a PR](#creating-a-pr)!
 
 ## Checkout your fork
 
-The Go tools require that you clone the repository to the `src/github.com/GoogleContainerTools/kaniko` directory
-in your [`GOPATH`](https://go.dev/wiki/SettingGOPATH).
-
-To check out this repository:
+kaniko uses Go modules (module path `github.com/suhdev/kaniko`) with a vendored
+`vendor/` directory, so it can be cloned anywhere. The Go version is taken from
+`go.mod`.
 
 1. Create your own [fork of this
   repo](https://help.github.com/articles/fork-a-repo/)
 2. Clone it to your machine:
 
   ```shell
-  mkdir -p ${GOPATH}/src/github.com/GoogleContainerTools
-  cd ${GOPATH}/src/github.com/GoogleContainerTools
   git clone git@github.com:${YOUR_GITHUB_USERNAME}/kaniko.git
   cd kaniko
-  git remote add upstream git@github.com:GoogleContainerTools/kaniko.git
+  git remote add upstream git@github.com:suhdev/kaniko.git
   git remote set-url --push upstream no_push
   ```
-
-_Adding the `upstream` remote sets you up nicely for regularly [syncing your
-fork](https://help.github.com/articles/syncing-a-fork/)._
 
 ## Verifying kaniko builds
 
@@ -63,17 +57,18 @@ up the test environment needed if you work with macOS or Windows.
 The unit tests live with the code they test and can be run with:
 
 ```shell
-make test
+make test   # unit tests, boilerplate and gofmt checks
+make vet    # go vet
 ```
-
-_These tests will not run correctly unless you have [checked out your fork into your `$GOPATH`](#checkout-your-fork)._
 
 ### Lint Checks
 
-The helper script to install and run lint is placed here at the root of project.
+Linting uses [golangci-lint v2](https://golangci-lint.run/) with the
+configuration in [`.golangci.yaml`](.golangci.yaml). The pinned version is
+installed into `hack/bin` on first use:
 
 ```shell
-./hack/linter.sh
+make lint
 ```
 
 To fix any `gofmt` issues, you can simply run `gofmt` with `-w` flag like this
@@ -84,77 +79,51 @@ find . -name "*.go" | grep -v vendor/ | xargs gofmt -l -s -w
 
 ### Integration tests
 
-Currently the integration tests that live in [`integration`](./integration) can be run against your own gcloud space or a local registry.
+The integration tests live in [`integration`](./integration). They build each
+Dockerfile in `integration/dockerfiles` with both `docker build` and kaniko and
+compare the results with
+[`container-diff`](https://github.com/GoogleContainerTools/container-diff#installation)
+(`make install-container-diff`).
 
-These tests will be kicked off by [reviewers](#reviews) for submitted PRs using GitHub Actions.
+By default they run entirely on your machine and only need Docker:
 
-In either case, you will need the following tools:
+* images are pushed to a local registry (`registry:2` on `localhost:5000`),
+* bucket build contexts use a fake GCS server
+  ([fsouza/fake-gcs-server](https://github.com/fsouza/fake-gcs-server) on
+  `localhost:4443`, exposed to kaniko via `STORAGE_EMULATOR_HOST`).
 
-* [`container-diff`](https://github.com/GoogleContainerTools/container-diff#installation)
-
-#### GCloud
-
-To run integration tests with your GCloud Storage, you will also need the following tools:
-
-* [`gcloud`](https://cloud.google.com/sdk/install)
-* [`gsutil`](https://cloud.google.com/storage/docs/gsutil_install)
-* A bucket in [GCS](https://cloud.google.com/storage/) which you have write access to via
-  the user currently logged into `gcloud`
-* An image repo which you have write access to via the user currently logged into `gcloud`
-* A docker account and a `~/.docker/config.json` with login credentials if you run
-  into rate limiting problems during tests.
-
-Once this step done, you must override the project using environment variables:
-
-* `GCS_BUCKET` - The name of your GCS bucket
-* `IMAGE_REPO` - The path to your docker image repo
-
-This can be done as follows:
+Both containers are started automatically by `scripts/integration-test.sh`.
+The suite compares against the classic builder, so set `DOCKER_BUILDKIT=0`:
 
 ```shell
-export GCS_BUCKET="gs://<your bucket>"
-export IMAGE_REPO="gcr.io/somerepo"
+export DOCKER_BUILDKIT=0
+make integration-test                                   # everything (TestK8s is skipped without a cluster)
+make integration-test RUN=TestRun DOCKERFILE_PATTERN='Dockerfile_test_add*'
+make integration-test-run                               # TestRun only
+make integration-test-layers                            # TestLayers only
+make integration-test-misc                              # everything else
+make k3s-setup k8s-executor-build-push integration-test-k8s   # needs k3s
 ```
 
-Login for both user and application credentials
-```shell
-gcloud auth login
-gcloud auth application-default login
-```
+The same targets run in GitHub Actions on every pull request
+(`.github/workflows/integration-tests.yaml`).
 
-Then you can launch integration tests as follows:
+#### Running against real infrastructure
 
-```shell
-make integration-test
-```
-
-You can also run tests with `go test`, for example to run tests individually:
-
-```shell
-go test ./integration -v --bucket $GCS_BUCKET --repo $IMAGE_REPO -run TestLayers/test_layer_Dockerfile_test_copy_bucket
-```
-
-These tests will be kicked off by [reviewers](#reviews) for submitted PRs by the kokoro task.
-
-#### Local integration tests
-
-To run integration tests locally against a local registry and gcs bucket, set the LOCAL environment variable
+Set `IMAGE_REPO` to push somewhere other than the local registry, and
+`GCS_BUCKET` to use a real bucket (or `GCS_BUCKET=` to skip bucket tests). For
+GCR/GCS you need `gcloud auth login` and
+`gcloud auth application-default login`.
 
 ```shell
-LOCAL=1 make integration-test
+IMAGE_REPO=gcr.io/my-project GCS_BUCKET=gs://my-bucket make integration-test
 ```
 
-#### Running integration tests for a specific dockerfile
-
-In order to test only specific dockerfiles during local integration testing, you can specify a pattern to match against inside the integration/dockerfiles directory.
+You can also run tests with `go test` directly:
 
 ```shell
-DOCKERFILE_PATTERN="Dockerfile_test_add*" make integration-test-run
+go test ./integration -v --repo localhost:5000/kaniko-test -run TestLayers/test_layer_Dockerfile_test_copy
 ```
-
-This will only run dockerfiles that match the pattern `Dockerfile_test_add*`
-
-
 
 ### Benchmarking
 
@@ -166,7 +135,7 @@ of each run to that file location.
 ```shell
 docker run -v $(pwd):/workspace -v ~/.config:/root/.config \
 -e BENCHMARK_FILE=/workspace/benchmark_file \
-gcr.io/kaniko-project/executor:latest \
+ghcr.io/suhdev/kaniko/executor:latest \
 --dockerfile=<path to Dockerfile> --context=/workspace \
 --destination=gcr.io/my-repo/my-image
 ```
@@ -182,7 +151,7 @@ If you are GCB builds are slow, you can check which phases in kaniko are bottlen
 To do this, add "BENCHMARK_ENV" to your cloudbuild.yaml like this.
 ```shell script
 steps:
-- name: 'gcr.io/kaniko-project/executor:latest'
+- name: 'ghcr.io/suhdev/kaniko/executor:latest'
   args:
   - --build-arg=NUM=${_COUNT}
   - --no-push
@@ -196,13 +165,16 @@ You can download the file `gs://$PROJECT_ID/gcb/benchmark_file` using `gsutil cp
 
 When you have changes you would like to propose to kaniko, you will need to:
 
-1. Ensure the commit message(s) describe what issue you are fixing and how you are fixing it
+1. Give the pull request a [Conventional Commits](https://www.conventionalcommits.org/)
+   title (see [CONTRIBUTING.md](CONTRIBUTING.md#commit-messages)); it becomes the
+   squash commit and the changelog entry.
+1. Describe what issue you are fixing and how you are fixing it
    (include references to [issue numbers](https://help.github.com/articles/closing-issues-using-keywords/)
    if appropriate)
 1. [Create a pull request](https://help.github.com/articles/creating-a-pull-request-from-a-fork/)
 
 ### Reviews
 
-Each PR must be reviewed by a maintainer. This maintainer will add the `kokoro:run` label
-to a PR to kick of [the integration tests](#integration-tests), which must pass for the PR
-to be submitted.
+Each PR must be reviewed by a maintainer and pass the required checks (unit
+tests, lint and integration tests). See [RELEASE.md](RELEASE.md) for how
+releases are cut.
