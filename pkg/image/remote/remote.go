@@ -40,7 +40,11 @@ var (
 func RetrieveRemoteImage(image string, opts config.RegistryOptions, customPlatform string) (v1.Image, error) {
 	logrus.Infof("Retrieving image manifest %s", image)
 
-	cachedRemoteImage := manifestCache[image]
+	// The same image can be pulled for several platforms in one run
+	// (--custom-platform with a list, or FROM --platform), so the platform
+	// is part of the key.
+	cacheKey := manifestCacheKey(image, customPlatform)
+	cachedRemoteImage := manifestCache[cacheKey]
 	if cachedRemoteImage != nil {
 		logrus.Infof("Returning cached image manifest")
 		return cachedRemoteImage, nil
@@ -76,7 +80,7 @@ func RetrieveRemoteImage(image string, opts config.RegistryOptions, customPlatfo
 				continue
 			}
 
-			manifestCache[image] = remoteImage
+			manifestCache[cacheKey] = remoteImage
 
 			return remoteImage, nil
 		}
@@ -103,7 +107,7 @@ func RetrieveRemoteImage(image string, opts config.RegistryOptions, customPlatfo
 
 	var remoteImage v1.Image
 	if remoteImage, err = util.RetryWithResult(retryFunc, opts.ImageDownloadRetry, 1000); remoteImage != nil {
-		manifestCache[image] = remoteImage
+		manifestCache[cacheKey] = remoteImage
 	}
 
 	return remoteImage, err
@@ -174,4 +178,11 @@ func parseRegistryMapping(regMapping string) (string, string) {
 	}
 
 	return regURL, repositoryPrefix
+}
+
+func manifestCacheKey(image, platform string) string {
+	if platform == "" {
+		return image
+	}
+	return image + "|" + platform
 }

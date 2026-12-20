@@ -137,7 +137,13 @@ func CheckPushPermissions(opts *config.KanikoOptions) error {
 	return nil
 }
 
-func getDigest(image v1.Image) ([]byte, error) {
+// pushable is what DoPush pushes: an image or an image index.
+type pushable interface {
+	remote.Taggable
+	Digest() (v1.Hash, error)
+}
+
+func getDigest(image pushable) ([]byte, error) {
 	digest, err := image.Digest()
 	if err != nil {
 		return nil, err
@@ -172,6 +178,19 @@ func writeDigestFile(path string, digestByteArray []byte) error {
 // A dummy destination would be set when --no-push is set to true and --tar-path
 // is not empty with empty --destinations.
 func DoPush(image v1.Image, opts *config.KanikoOptions) error {
+	return doPush(image, opts)
+}
+
+// DoPushIndex is DoPush for the image index of a multi-platform build. The
+// digest files get the digest of the index.
+func DoPushIndex(index v1.ImageIndex, opts *config.KanikoOptions) error {
+	if opts.TarPath != "" {
+		return errors.New("--tar-path cannot hold a multi-platform image; use --oci-layout-path")
+	}
+	return doPush(index, opts)
+}
+
+func doPush(image pushable, opts *config.KanikoOptions) error {
 	t := timing.Start("Total Push Time")
 	var digestByteArray []byte
 	var builder strings.Builder
@@ -200,7 +219,15 @@ func DoPush(image v1.Image, opts *config.KanikoOptions) error {
 		if err != nil {
 			return fmt.Errorf("writing empty layout: %w", err)
 		}
-		if err := path.AppendImage(image); err != nil {
+		switch a := image.(type) {
+		case v1.Image:
+			err = path.AppendImage(a)
+		case v1.ImageIndex:
+			err = path.AppendIndex(a)
+		default:
+			err = fmt.Errorf("unexpected type %T", image)
+		}
+		if err != nil {
 			return fmt.Errorf("appending image: %w", err)
 		}
 	}
@@ -243,11 +270,11 @@ func DoPush(image v1.Image, opts *config.KanikoOptions) error {
 		}
 	}
 
-	if opts.TarPath != "" {
+	if img, ok := image.(v1.Image); ok && opts.TarPath != "" {
 		tagToImage := map[name.Tag]v1.Image{}
 
 		for _, destRef := range destRefs {
-			tagToImage[destRef] = image
+			tagToImage[destRef] = img
 		}
 		err := tarball.MultiWriteToFile(opts.TarPath, tagToImage)
 		if err != nil {
@@ -291,7 +318,7 @@ func DoPush(image v1.Image, opts *config.KanikoOptions) error {
 				return err
 			}
 			digest := destRef.Context().Digest(dig.String())
-			if err := remote.Write(destRef, image, remote.WithAuth(pushAuth), remote.WithTransport(rt)); err != nil {
+			if err := remote.Push(destRef, image, remote.WithAuth(pushAuth), remote.WithTransport(rt)); err != nil {
 				if !opts.PushIgnoreImmutableTagErrors {
 					return err
 				}
@@ -318,7 +345,7 @@ func DoPush(image v1.Image, opts *config.KanikoOptions) error {
 	return writeImageOutputs(image, destRefs)
 }
 
-func writeImageOutputs(image v1.Image, destRefs []name.Tag) error {
+func writeImageOutputs(image pushable, destRefs []name.Tag) error {
 	dir := os.Getenv("BUILDER_OUTPUT")
 	if dir == "" {
 		return nil

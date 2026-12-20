@@ -180,7 +180,7 @@ func Test_RetrieveRemoteImage_manifestCache(t *testing.T) {
 		t.Fatal("Expected call to fail because there is no manifest for this image.")
 	}
 
-	manifestCache[nonExistingImageName] = &mockImage{}
+	manifestCache[manifestCacheKey(nonExistingImageName, "")] = &mockImage{}
 
 	if image, err := RetrieveRemoteImage(nonExistingImageName, config.RegistryOptions{}, ""); image == nil || err != nil {
 		t.Fatal("Expected call to succeed because there is a manifest for this image in the cache.")

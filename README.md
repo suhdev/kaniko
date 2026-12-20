@@ -145,13 +145,7 @@ _If you are interested in contributing to kaniko, see
   - [Security](#security)
     - [Verifying Signed Kaniko Images](#verifying-signed-kaniko-images)
   - [Kaniko Builds - Profiling](#kaniko-builds---profiling)
-  - [Creating Multi-arch Container Manifests Using Kaniko and Manifest-tool](#creating-multi-arch-container-manifests-using-kaniko-and-manifest-tool)
-    - [General Workflow](#general-workflow)
-    - [Limitations and Pitfalls](#limitations-and-pitfalls)
-    - [Example CI Pipeline (GitLab)](#example-ci-pipeline-gitlab)
-      - [Building the Separate Container Images](#building-the-separate-container-images)
-      - [Merging the Container Manifests](#merging-the-container-manifests)
-      - [On the Note of Adding Versioned Tags](#on-the-note-of-adding-versioned-tags)
+  - [Multi-platform Images](#multi-platform-images)
   - [Comparison with Other Tools](#comparison-with-other-tools)
   - [Contributing](#contributing)
   - [Limitations](#limitations)
@@ -1180,7 +1174,7 @@ kaniko fails a build whose Dockerfile uses a feature it does not implement,
 such as `RUN --security=insecure`, and names each one with its line number,
 because ignoring them would build a different image than `docker buildx`. Set
 this flag to log them as warnings and build anyway. Features that only change
-how the image is built, such as `FROM --platform`, are always just warnings.
+how the image is built are always just warnings.
 See [Dockerfile compatibility](docs/compatibility.md).
 
 #### Flag `--build-arg`
@@ -1257,22 +1251,50 @@ you want to build one of its subfolders instead of the root folder.
 
 #### Flag `--custom-platform`
 
-Allows to build with another default platform than the host, similarly to docker
-build --platform xxx the value has to be on the form
-`--custom-platform=linux/arm`, with acceptable values listed here:
-[GOOS/GOARCH](https://gist.github.com/asukakenji/f15ba7e588ac42795f421b48b8aede63).
+Builds for another platform than the host, like `docker buildx build
+--platform`. The value has the form `os/arch[/variant]`, such as
+`--custom-platform=linux/arm64` or `--custom-platform=linux/arm/v7`; the
+variant is recorded in the image config and in the index. `--platform` is an
+alias.
 
-It's also possible specifying CPU variants adding it as a third parameter (like
-`--custom-platform=linux/arm/v5`). Currently CPU variants are only known to be
-used for the ARM architecture as listed here:
-[GOARM](https://go.dev/wiki/GoArm#supported-architectures)
+A comma-separated list, such as `--custom-platform=linux/amd64,linux/arm64`,
+builds each platform in turn and pushes one multi-platform image index to
+each `--destination`; the digest files then hold the digest of the index. See
+[Multi-platform images](docs/multi-platform.md).
 
-_The resulting images cannot provide any metadata about CPU variant due to a
-limitation of the OCI-image specification._
+kaniko pulls base images for the platform and sets `TARGETPLATFORM`,
+`TARGETOS`, `TARGETARCH`, `TARGETVARIANT` and the `BUILD*` variants as docker
+does; stages can use `FROM --platform=$BUILDPLATFORM`. _This is not
+virtualization: `RUN` instructions of a foreign architecture need QEMU
+registered with binfmt_misc on the host (kaniko warns when it is missing)._
 
-_This is not virtualization and cannot help to build an architecture not
-natively supported by the build host. This is used to build i386 on an amd64
-Host for example, or arm32 on an arm64 host._
+#### Flag `--annotation`
+
+Adds an annotation to the image, as `docker buildx build --annotation`
+does: `[type:]key=value`, where type is `manifest` (the default), `index` or
+`manifest-descriptor`, optionally limited to one platform as in
+`manifest[linux/arm64]:key=value`. Set it repeatedly for multiple
+annotations. See [Annotations and attestations](docs/attestations.md).
+
+#### Flag `--default-annotations`
+
+Set this flag to `false` to stop kaniko from adding
+`org.opencontainers.image.created`, `org.opencontainers.image.base.name`,
+`org.opencontainers.image.base.digest` and the `org.opencontainers.image.*`
+labels that the build sets as annotations of OCI image manifests (and from
+dropping the manifest annotations of the base image). Defaults to `true`.
+
+#### Flag `--provenance`
+
+Attaches a SLSA v1 provenance attestation to each pushed image as an OCI
+referrer. `--provenance` or `--provenance=min` records the build inputs with
+the names of build arguments only; `--provenance=max` also records their
+values. See [Annotations and attestations](docs/attestations.md).
+
+#### Flag `--sbom`
+
+Attaches an SPDX SBOM of the OS packages (dpkg and apk) of each pushed image
+as an OCI referrer.
 
 #### Flag `--digest-file`
 
@@ -1697,161 +1719,23 @@ profiling,
 2. If you are using the kaniko `debug` image, you can copy the file in the
    `pre-stop` container lifecycle hook.
 
-## Creating Multi-arch Container Manifests Using Kaniko and Manifest-tool
+## Multi-platform Images
 
-While Kaniko itself currently does not support creating multi-arch manifests
-(contributions welcome), one can use tools such as
-[manifest-tool](https://github.com/estesp/manifest-tool) to stitch multiple
-separate builds together into a single container manifest.
+kaniko builds and pushes multi-platform images (image indexes) itself; the
+manifest-tool workflow upstream kaniko recommended is no longer needed.
 
-### General Workflow
+- `--custom-platform=linux/amd64,linux/arm64` (or `--platform`) builds each
+  platform in turn in one run and pushes an image index.
+- `executor manifest` merges images that separate runs built, for example in
+  parallel CI jobs on native runners, into one index.
+- `FROM --platform=$BUILDPLATFORM` and the `TARGETPLATFORM`, `TARGETARCH`,
+  ... build arguments work as in docker buildx, so stages can cross-compile
+  natively instead of under QEMU.
 
-The general workflow for creating multi-arch manifests is as follows:
-
-1. Build separate container images using Kaniko on build hosts matching your
-   target architecture and tag them with the appropriate ARCH tag.
-2. Push the separate images to your container registry.
-3. Manifest-tool identifies the separate manifests in your container registry,
-   according to a given template.
-4. Manifest-tool pushes a combined manifest referencing the separate manifests.
-
-![Workflow Multi-arch](docs/images/multi-arch.drawio.svg)
-
-### Limitations and Pitfalls
-
-The following conditions must be met:
-
-1. You need access to build-machines running the desired architectures (running
-   Kaniko in an emulator, e.g. QEMU should also be possible but goes beyond the
-   scope of this documentation). This is something to keep in mind when using
-   SaaS build tools such as github.com or gitlab.com, of which at the time of
-   writing neither supports any non-x86_64 SaaS runners
-   ([GitHub](https://docs.github.com/en/actions/using-github-hosted-runners/about-github-hosted-runners/about-github-hosted-runners#supported-runners-and-hardware-resources),[GitLab](https://docs.gitlab.com/ee/ci/runners/saas/linux_saas_runner.html#machine-types-available-for-private-projects-x86-64)),
-   so be prepared to bring your own machines
-   ([GitHub](https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/about-self-hosted-runners),[GitLab](https://docs.gitlab.com/runner/register/).
-2. Kaniko needs to be able to run on the desired architectures. At the time of
-   writing, the official Kaniko container supports
-   [linux/amd64, linux/arm64, linux/s390x and linux/ppc64le (not on \*-debug images)](https://github.com/suhdev/kaniko/blob/main/.github/workflows/images.yaml).
-3. The container registry of your choice must be OCIv1 or Docker v2.2
-   compatible.
-
-### Example CI Pipeline (GitLab)
-
-It is up to you to find an automation tool that suits your needs best. We
-recommend using a modern CI/CD system such as GitHub workflows or GitLab CI. As
-we (the authors) happen to use GitLab CI, the following examples are tailored to
-this specific platform but the underlying principles should apply anywhere else
-and the examples are kept simple enough, so that you should be able to follow
-along, even without any previous experiences with this specific platform. When
-in doubt, visit the
-[gitlab-ci.yml reference page](https://docs.gitlab.com/ee/ci/yaml/index.html)
-for a comprehensive overview of the GitLab CI keywords.
-
-#### Building the Separate Container Images
-
-gitlab-ci.yml:
-
-```yaml
-# define a job for building the containers
-build-container:
-  stage: container-build
-  # run parallel builds for the desired architectures
-  parallel:
-    matrix:
-      - ARCH: amd64
-      - ARCH: arm64
-  tags:
-    # run each build on a suitable, preconfigured runner (must match the target architecture)
-    - runner-${ARCH}
-  image:
-    name: ghcr.io/suhdev/kaniko/executor:debug
-    entrypoint: [""]
-  script:
-    # build the container image for the current arch using kaniko
-    - >-
-      /kaniko/executor --context "${CI_PROJECT_DIR}" --dockerfile
-      "${CI_PROJECT_DIR}/Dockerfile" # push the image to the GitLab container
-      registry, add the current arch as tag. --destination
-      "${CI_REGISTRY_IMAGE}:${ARCH}"
-```
-
-#### Merging the Container Manifests
-
-gitlab-ci.yml:
-
-```yaml
-# define a job for creating and pushing a merged manifest
-merge-manifests:
-  stage: container-build
-  # all containers must be build before merging them
-  # alternatively the job may be configured to run in a later stage
-  needs:
-    - job: container-build
-      artifacts: false
-  tags:
-    # may run on any architecture supported by manifest-tool image
-    - runner-xyz
-  image:
-    name: mplatform/manifest-tool:alpine
-    entrypoint: [""]
-  script:
-    - >-
-      manifest-tool # authorize against your container registry
-      --username=${CI_REGISTRY_USER} --password=${CI_REGISTRY_PASSWORD} push
-      from-args # define the architectures you want to merge --platforms
-      linux/amd64,linux/arm64 # "ARCH" will be automatically replaced by
-      manifest-tool # with the appropriate arch from the platform definitions
-      --template ${CI_REGISTRY_IMAGE}:ARCH # The name of the final, combined
-      image which will be pushed to your registry --target ${CI_REGISTRY_IMAGE}
-```
-
-#### On the Note of Adding Versioned Tags
-
-For simplicity's sake we deliberately refrained from using versioned tagged
-images (all builds will be tagged as "latest") in the previous examples, as we
-feel like this adds to much platform and workflow specific code.
-
-Nethertheless, for anyone interested in how we handle (dynamic) versioning in
-GitLab, here is a short rundown:
-
-- If you are only interested in building tagged releases, you can simply use the
-  [GitLab predefined](https://docs.gitlab.com/ee/ci/variables/predefined_variables.html)
-  `CI_COMMIT_TAG` variable when running a tag pipeline.
-- When you (like us) want to additionally build container images outside of
-  releases, things get a bit messier. In our case, we added a additional job
-  which runs before the build and merge jobs (don't forget to extend the `needs`
-  section of the build and merge jobs accordingly), which will set the tag to
-  `latest` when running on the default branch, to the commit hash when run on
-  other branches and to the release tag when run on a tag pipeline.
-
-gitlab-ci.yml:
-
-```yaml
-container-get-tag:
-  stage: pre-container-build-stage
-  tags:
-    - runner-xyz
-  image: busybox
-  script:
-    # All other branches are tagged with the currently built commit SHA hash
-    - |
-      # If pipeline runs on the default branch: Set tag to "latest"
-      if test "$CI_COMMIT_BRANCH" == "$CI_DEFAULT_BRANCH"; then
-        tag="latest"
-      # If pipeline is a tag pipeline, set tag to the git commit tag
-      elif test -n "$CI_COMMIT_TAG"; then
-        tag="$CI_COMMIT_TAG"
-      # Else set the tag to the git commit sha
-      else
-        tag="$CI_COMMIT_SHA"
-      fi
-    - echo "tag=$tag" > build.env
-  # parse tag to the build and merge jobs.
-  # See: https://docs.gitlab.com/ee/ci/variables/#pass-an-environment-variable-to-another-job
-  artifacts:
-    reports:
-      dotenv: build.env
-```
+See [Multi-platform images](docs/multi-platform.md) for both workflows, CI
+examples for GitHub Actions and GitLab, and how to set up QEMU, and
+[Annotations and attestations](docs/attestations.md) for `--annotation`,
+`--provenance` and `--sbom`.
 
 ## Comparison with Other Tools
 

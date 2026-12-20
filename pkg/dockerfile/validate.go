@@ -89,14 +89,6 @@ func FindUnsupportedFeatures(dockerfile []byte, stages []instructions.Stage) []U
 	}
 
 	for _, stage := range stages {
-		if stage.Platform != "" {
-			found = append(found, UnsupportedFeature{
-				Line:        firstLine(stage.Location),
-				Instruction: stage.SourceCode,
-				Feature:     "FROM --platform (kaniko builds every stage for the target platform)",
-				Severity:    SeverityWarning,
-			})
-		}
 		for _, cmd := range stage.Commands {
 			found = append(found, unsupportedInCommand(cmd)...)
 		}

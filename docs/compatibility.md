@@ -15,7 +15,8 @@ but it can differ from a BuildKit build (for example it is larger).
 | Feature | Status | Conformance case |
 | --- | --- | --- |
 | `FROM`, multi-stage builds, `COPY --from=<stage or image>` | Supported | `multistage` |
-| `FROM --platform` | Warning: every stage is built for the target platform | |
+| `FROM --platform`, such as `FROM --platform=$BUILDPLATFORM` | Supported: the base image is pulled for that platform. See [Multi-platform images](multi-platform.md) | |
+| `TARGETPLATFORM`, `TARGETOS`, `TARGETARCH`, `TARGETVARIANT`, `BUILDPLATFORM`, `BUILDOS`, `BUILDARCH`, `BUILDVARIANT` | Supported: set for every build, used in `FROM` lines or after `ARG` | |
 | `ARG`, `ENV`, `LABEL`, `WORKDIR`, `USER`, `EXPOSE`, `VOLUME`, `CMD`, `ENTRYPOINT`, `SHELL`, `HEALTHCHECK`, `STOPSIGNAL`, `ONBUILD` | Supported | `instructions` |
 | `RUN` (shell and exec form) | Supported | `instructions` |
 | `RUN <<EOF` heredocs, including `<<-`, quoted delimiters, several heredocs and `#!` scripts | Supported | `run-heredoc` |
