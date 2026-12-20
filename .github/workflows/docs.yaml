@@ -1,0 +1,64 @@
+name: Docs
+
+# Builds the documentation site with --strict on every change, so that a
+# broken link or a page missing from the navigation fails the check, and
+# checks the generated flag reference is up to date. On main it publishes
+# the site to GitHub Pages when the repository variable DOCS_PAGES is
+# "true" (set it after choosing "GitHub Actions" as the Pages source in
+# Settings > Pages).
+
+on:
+  push:
+    branches: ['main']
+  pull_request:
+    branches: ['main']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.head_ref || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+    - name: Check the flag reference is up to date
+      run: |
+        make docs
+        git diff --exit-code docs/reference || {
+          echo "::error::docs/reference is out of date: run 'make docs' and commit the result"
+          exit 1
+        }
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.13'
+    - name: Build the site
+      run: |
+        pip install -r docs/requirements.txt
+        NO_MKDOCS_2_WARNING=1 mkdocs build --strict --site-dir site
+    - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+      if: github.event_name == 'push' && vars.DOCS_PAGES == 'true'
+      with:
+        path: site
+
+  deploy:
+    if: github.event_name == 'push' && vars.DOCS_PAGES == 'true'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+    - id: deployment
+      uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

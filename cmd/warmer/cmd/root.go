@@ -53,7 +53,8 @@ func init() {
 }
 
 var RootCmd = &cobra.Command{
-	Use: "cache warmer",
+	Use:   "cache warmer",
+	Short: "Download base images into a --cache-dir for the executor to use",
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		if err := logging.Configure(logLevel, logFormat, logTimestamp); err != nil {
 			return err

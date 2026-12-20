@@ -35,6 +35,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
 	"github.com/sirupsen/logrus"
+	"go.opentelemetry.io/otel/attribute"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/google/go-containerregistry/pkg/v1/partial"
@@ -45,6 +46,7 @@ import (
 	"github.com/suhdev/kaniko/pkg/dockerfile"
 	image_util "github.com/suhdev/kaniko/pkg/image"
 	"github.com/suhdev/kaniko/pkg/image/remote"
+	"github.com/suhdev/kaniko/pkg/progress"
 	"github.com/suhdev/kaniko/pkg/retry"
 	"github.com/suhdev/kaniko/pkg/rootdir"
 	"github.com/suhdev/kaniko/pkg/runmount"
@@ -374,7 +376,9 @@ func (s *stageBuilder) optimize(compositeKey CompositeCache, cfg v1.Config) erro
 	if err != nil {
 		return err
 	}
+	end := progress.Current().Phase("cache lookup", attribute.Int("kaniko.cache.keys", len(probes)))
 	s.probeCache(probes)
+	end(nil)
 	for _, p := range probes {
 		command := s.cmds[p.index]
 		if p.err != nil {
@@ -427,6 +431,7 @@ func (s *stageBuilder) build() error {
 
 	if shouldUnpack {
 		t := timing.Start("FS Unpacking")
+		endUnpack := progress.Current().Phase("unpack base filesystem")
 
 		retryFunc := func() error {
 			_, err := getFSFromImage(config.RootDir, s.image, util.ExtractFile)
@@ -434,8 +439,10 @@ func (s *stageBuilder) build() error {
 		}
 
 		if err := retry.Do(context.Background(), s.opts.OperationRetryPolicy(s.opts.ImageFSExtractRetry), "extracting base image filesystem", retryFunc); err != nil {
+			endUnpack(err)
 			return fmt.Errorf("failed to get filesystem from image: %w", err)
 		}
+		endUnpack(nil)
 		if config.InRootDir() {
 			// Done before the first snapshot, so that it is not part of a layer.
 			if err := rootdir.Prepare(config.RootDir); err != nil {
@@ -456,101 +463,25 @@ func (s *stageBuilder) build() error {
 		initSnapshotTaken = true
 	}
 
+	totalSteps := 0
+	for _, command := range s.cmds {
+		if command != nil {
+			totalSteps++
+		}
+	}
+	rec := progress.Current()
+	step := 0
 	cacheGroup := errgroup.Group{}
 	for index, command := range s.cmds {
 		if command == nil {
 			continue
 		}
-
-		t := timing.Start("Command: " + command.String())
-
-		// If the command uses files from the context, add them.
-		files, err := command.FilesUsedFromContext(&s.cf.Config, s.args)
-		if err != nil {
-			return fmt.Errorf("failed to get files used from context: %w", err)
+		step++
+		if err := s.buildStep(rec, index, step, totalSteps, command, compositeKey, &initSnapshotTaken, &cacheGroup); err != nil {
+			rec.EndStep(err)
+			return err
 		}
-
-		var layerKey string
-		if s.opts.Cache {
-			*compositeKey, err = s.populateCompositeKey(command, files, *compositeKey, s.args, s.cf.Config.Env)
-			if err != nil && s.opts.Cache {
-				return err
-			}
-			// Computed now: executing the command can change the config and args.
-			layerKey, err = s.cacheKey(command, files, *compositeKey, s.args, &s.cf.Config)
-			if err != nil {
-				return fmt.Errorf("failed to hash cache key: %w", err)
-			}
-		}
-
-		logrus.Info(command.String())
-
-		isCacheCommand := func() bool {
-			switch command.(type) {
-			case commands.Cached:
-				return true
-			default:
-				return false
-			}
-		}()
-		if !initSnapshotTaken && !isCacheCommand && !command.ProvidesFilesToSnapshot() {
-			// Take initial snapshot if command does not expect to return
-			// a list of files.
-			if err := s.initSnapshotWithTimings(); err != nil {
-				return err
-			}
-			initSnapshotTaken = true
-		}
-
-		if err := command.ExecuteCommand(&s.cf.Config, s.args); err != nil {
-			return fmt.Errorf("failed to execute command: %w", err)
-		}
-		if err := kanikoFiles.Verify(); err != nil {
-			return fmt.Errorf("after %s: %w", command.String(), err)
-		}
-		files = command.FilesToSnapshot()
-		if isCacheCommand && initSnapshotTaken {
-			// A cached layer after a built one: its files are already in
-			// the image, so the next snapshot must not add them again.
-			if err := s.snapshotter.Absorb(files); err != nil {
-				return fmt.Errorf("failed to record cached layer: %w", err)
-			}
-		}
-		timing.DefaultRun.Stop(t)
-
-		if !s.shouldTakeSnapshot(index, command.MetadataOnly()) && !s.opts.ForceBuildMetadata {
-			logrus.Debugf("Build: skipping snapshot for [%v]", command.String())
-			continue
-		}
-		if isCacheCommand {
-			v := command.(commands.Cached)
-			layer := v.Layer()
-			if err := s.saveLayerToImage(layer, command.String()); err != nil {
-				return fmt.Errorf("failed to save layer: %w", err)
-			}
-		} else {
-			tarPath, err := s.takeSnapshot(files, command.ShouldDetectDeletedFiles())
-			if err != nil {
-				return fmt.Errorf("failed to take snapshot: %w", err)
-			}
-
-			if s.opts.Cache {
-				logrus.Debugf("Build: composite key for command %v %v", command.String(), compositeKey)
-				ck := layerKey
-
-				logrus.Debugf("Build: cache key for command %v %v", command.String(), ck)
-
-				// Push layer to cache (in parallel) now along with new config file
-				if command.ShouldCacheOutput() && !s.opts.NoPushCache {
-					cacheGroup.Go(func() error {
-						return s.pushLayerToCache(s.opts, ck, tarPath, command.String())
-					})
-				}
-			}
-			if err := s.saveSnapshotToImage(command.String(), tarPath); err != nil {
-				return fmt.Errorf("failed to save snapshot to image: %w", err)
-			}
-		}
+		rec.EndStep(nil)
 	}
 
 	if err := cacheGroup.Wait(); err != nil {
@@ -565,11 +496,120 @@ func (s *stageBuilder) build() error {
 	return nil
 }
 
+// stepCacheStatus says whether the layer of command comes from the cache.
+func (s *stageBuilder) stepCacheStatus(command commands.DockerCommand) progress.CacheStatus {
+	if _, ok := command.(commands.Cached); ok {
+		return progress.CacheHit
+	}
+	if s.opts.Cache && command.ShouldCacheOutput() {
+		return progress.CacheMiss
+	}
+	return progress.CacheNone
+}
+
+// buildStep runs command, the step-th of total, and adds its layer to the
+// image.
+func (s *stageBuilder) buildStep(rec *progress.Recorder, index, step, total int, command commands.DockerCommand, compositeKey *CompositeCache, initSnapshotTaken *bool, cacheGroup *errgroup.Group) error {
+	rec.BeginStep(step, total, command.String(), s.stepCacheStatus(command))
+	t := timing.Start("Command: " + command.String())
+
+	// If the command uses files from the context, add them.
+	files, err := command.FilesUsedFromContext(&s.cf.Config, s.args)
+	if err != nil {
+		return fmt.Errorf("failed to get files used from context: %w", err)
+	}
+
+	var layerKey string
+	if s.opts.Cache {
+		*compositeKey, err = s.populateCompositeKey(command, files, *compositeKey, s.args, s.cf.Config.Env)
+		if err != nil && s.opts.Cache {
+			return err
+		}
+		// Computed now: executing the command can change the config and args.
+		layerKey, err = s.cacheKey(command, files, *compositeKey, s.args, &s.cf.Config)
+		if err != nil {
+			return fmt.Errorf("failed to hash cache key: %w", err)
+		}
+	}
+
+	isCacheCommand := func() bool {
+		switch command.(type) {
+		case commands.Cached:
+			return true
+		default:
+			return false
+		}
+	}()
+	if !*initSnapshotTaken && !isCacheCommand && !command.ProvidesFilesToSnapshot() {
+		// Take initial snapshot if command does not expect to return
+		// a list of files.
+		if err := s.initSnapshotWithTimings(); err != nil {
+			return err
+		}
+		*initSnapshotTaken = true
+	}
+
+	if err := command.ExecuteCommand(&s.cf.Config, s.args); err != nil {
+		return fmt.Errorf("failed to execute command: %w", err)
+	}
+	if err := kanikoFiles.Verify(); err != nil {
+		return fmt.Errorf("after %s: %w", command.String(), err)
+	}
+	files = command.FilesToSnapshot()
+	if isCacheCommand && *initSnapshotTaken {
+		// A cached layer after a built one: its files are already in
+		// the image, so the next snapshot must not add them again.
+		if err := s.snapshotter.Absorb(files); err != nil {
+			return fmt.Errorf("failed to record cached layer: %w", err)
+		}
+	}
+	timing.DefaultRun.Stop(t)
+
+	if !s.shouldTakeSnapshot(index, command.MetadataOnly()) && !s.opts.ForceBuildMetadata {
+		logrus.Debugf("Build: skipping snapshot for [%v]", command.String())
+		return nil
+	}
+	if isCacheCommand {
+		v := command.(commands.Cached)
+		layer := v.Layer()
+		if err := s.saveLayerToImage(layer, command.String()); err != nil {
+			return fmt.Errorf("failed to save layer: %w", err)
+		}
+	} else {
+		tarPath, err := s.takeSnapshot(files, command.ShouldDetectDeletedFiles())
+		if err != nil {
+			return fmt.Errorf("failed to take snapshot: %w", err)
+		}
+
+		if s.opts.Cache {
+			logrus.Debugf("Build: composite key for command %v %v", command.String(), compositeKey)
+			ck := layerKey
+
+			logrus.Debugf("Build: cache key for command %v %v", command.String(), ck)
+
+			// Push layer to cache (in parallel) now along with new config file
+			if command.ShouldCacheOutput() && !s.opts.NoPushCache {
+				endPush := rec.Phase("push cache layer")
+				cacheGroup.Go(func() error {
+					err := s.pushLayerToCache(s.opts, ck, tarPath, command.String())
+					endPush(err)
+					return err
+				})
+			}
+		}
+		if err := s.saveSnapshotToImage(command.String(), tarPath); err != nil {
+			return fmt.Errorf("failed to save snapshot to image: %w", err)
+		}
+	}
+	return nil
+}
+
 func (s *stageBuilder) takeSnapshot(files []string, shdDelete bool) (string, error) {
 	var snapshot string
 	var err error
 
 	t := timing.Start("Snapshotting FS")
+	end := progress.Current().Phase("snapshot")
 	if files == nil || s.opts.SingleSnapshot {
 		snapshot, err = s.snapshotter.TakeSnapshotFS()
 	} else {
@@ -578,6 +618,7 @@ func (s *stageBuilder) takeSnapshot(files []string, shdDelete bool) (string, err
 		snapshot, err = s.snapshotter.TakeSnapshot(files, shdDelete, s.opts.ForceBuildMetadata)
 	}
 	timing.DefaultRun.Stop(t)
+	end(err)
 	return snapshot, err
 }
 
@@ -909,6 +950,9 @@ func Build(opts *config.KanikoOptions) (_ *BuildResult, err error) {
 		}
 	}()
 	t := timing.Start("Total Build Time")
+	rec := progress.Current()
+	rec.BeginPlatform(result.Platform)
+	defer func() { rec.EndPlatform(err) }()
 	digestToCacheKey := make(map[string]string)
 	stageIdxToDigest := make(map[string]string)
 
@@ -969,6 +1013,7 @@ func Build(opts *config.KanikoOptions) (_ *BuildResult, err error) {
 
 		logrus.Infof("Building stage '%v' [idx: '%v', base-idx: '%v']",
 			stage.BaseName, stage.Index, stage.BaseImageIndex)
+		rec.BeginStage(index, len(kanikoStages), stage.Name)
 
 		if err != nil {
 			return nil, err
@@ -988,6 +1033,8 @@ func Build(opts *config.KanikoOptions) (_ *BuildResult, err error) {
 			return nil, fmt.Errorf("looking up cached files of stage %d: %w", index, err)
 		}
 		if reused {
+			rec.StageReused()
+			rec.EndStage(nil)
 			continue
 		}
 		if stage.Final {
@@ -1193,6 +1240,8 @@ func stageBase(stage config.KanikoStage, opts *config.KanikoOptions, digest stri
 func fetchExtraStages(stages []config.KanikoStage, opts *config.KanikoOptions) (deps []Dependency, err error) {
 	t := timing.Start("Fetching Extra Stages")
 	defer timing.DefaultRun.Stop(t)
+	end := progress.Current().Phase("fetch extra stages")
+	defer func() { end(err) }()
 
 	var names []string
 	fetched := map[string]bool{}
@@ -1360,7 +1409,10 @@ func ResolveCrossStageInstructions(stages []config.KanikoStage) map[string]strin
 
 func (s stageBuilder) initSnapshotWithTimings() error {
 	t := timing.Start("Initial FS snapshot")
-	if err := s.snapshotter.Init(); err != nil {
+	end := progress.Current().Phase("snapshot (initial)")
+	err := s.snapshotter.Init()
+	end(err)
+	if err != nil {
 		return err
 	}
 	timing.DefaultRun.Stop(t)

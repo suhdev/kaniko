@@ -15,6 +15,167 @@
 
 `--context-sub-path` selects a directory inside any of them.
 
+## Preparing a context
+
+kaniko's build context is very similar to the build context you would send your
+Docker daemon for an image build; it represents a directory containing a
+Dockerfile which kaniko will use to build your image. For example, a `COPY`
+command in your Dockerfile should refer to a file in the build context.
+
+You will need to store your build context in a place that kaniko can access.
+Right now, kaniko supports these storage solutions:
+
+- GCS Bucket
+- S3 Bucket
+- Azure Blob Storage
+- Local Directory
+- Local Tar
+- Standard Input
+- Git Repository
+- OCI image or artifact in a registry
+
+_Note about Local Directory: this option refers to a directory within the kaniko
+container. If you wish to use this option, you will need to mount in your build
+context into the container as a directory._
+
+_Note about Local Tar: this option refers to a tar gz file within the kaniko
+container. If you wish to use this option, you will need to mount in your build
+context into the container as a file._
+
+_Note about Standard Input: the only Standard Input allowed by kaniko is in
+`.tar.gz` format._
+
+If using a GCS or S3 bucket, you will first need to create a compressed tar of
+your build context and upload it to your bucket. Once running, kaniko will then
+download and unpack the compressed tar of the build context before starting the
+image build.
+
+To create a compressed tar, you can run:
+
+```shell
+tar -C <path to build context> -zcvf context.tar.gz .
+```
+
+Then, copy over the compressed tar into your bucket. For example, we can copy
+over the compressed tar to a GCS bucket with gsutil:
+
+```shell
+gsutil cp context.tar.gz gs://<bucket name>
+```
+
+When running kaniko, use the `--context` flag with the appropriate prefix to
+specify the location of your build context:
+
+| Source             | Prefix                                                                | Example                                                                       |
+| ------------------ | --------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Local Directory    | dir://[path to a directory in the kaniko container]                   | `dir:///workspace`                                                            |
+| Local Tar Gz       | tar://[path to a .tar.gz in the kaniko container]                     | `tar:///path/to/context.tar.gz`                                               |
+| Standard Input     | tar://[stdin]                                                         | `tar://stdin`                                                                 |
+| GCS Bucket         | gs://[bucket name]/[path to .tar.gz]                                  | `gs://kaniko-bucket/path/to/context.tar.gz`                                   |
+| S3 Bucket          | s3://[bucket name]/[path to .tar.gz]                                  | `s3://kaniko-bucket/path/to/context.tar.gz`                                   |
+| Azure Blob Storage | https://[account].[azureblobhostsuffix]/[container]/[path to .tar.gz] | `https://myaccount.blob.core.windows.net/container/path/to/context.tar.gz`    |
+| Git Repository     | git://[repository url][#reference][#commit-id][:subdir]               | `git://github.com/acme/myproject.git#refs/heads/mybranch#<desired-commit-id>` |
+| Registry           | oci://[image or artifact reference]                                   | `oci://ghcr.io/acme/myproject-context:1.0`                                    |
+
+If you don't specify a prefix, kaniko will assume a local directory. For
+example, to use a GCS bucket called `kaniko-bucket`, you would pass in
+`--context=gs://kaniko-bucket/path/to/context.tar.gz`.
+
+## Using Azure Blob Storage
+
+If you are using Azure Blob Storage for context file, you will need to pass
+[Azure Storage Account Access Key](https://docs.microsoft.com/en-us/azure/storage/common/storage-configure-connection-string?toc=%2fazure%2fstorage%2fblobs%2ftoc.json)
+as an environment variable named `AZURE_STORAGE_ACCESS_KEY` through Kubernetes
+Secrets
+
+## Using Private Git Repository
+
+You can use `Personal Access Tokens` for Build Contexts from Private
+Repositories from
+[GitHub](https://blog.github.com/2012-09-21-easier-builds-and-deployments-using-git-over-https-and-oauth/).
+
+You can either pass this in as part of the git URL (e.g.,
+`git://TOKEN@github.com/acme/myproject.git#refs/heads/mybranch`) or using the
+environment variable `GIT_TOKEN`.
+
+You can also pass `GIT_USERNAME` and `GIT_PASSWORD` (password being the token)
+if you want to be explicit about the username.
+
+Shallow clones (`--git depth=1`), a context subdirectory (`#ref:subdir`),
+token files, SSH keys and submodules of private repositories are described in
+[docs/build-contexts.md](build-contexts.md#git).
+
+## Using Standard Input
+
+If running kaniko and using Standard Input build context, you will need to add
+the docker or kubernetes `-i, --interactive` flag. Once running, kaniko will
+then get the data from `STDIN` and create the build context as a compressed tar.
+It will then unpack the compressed tar of the build context before starting the
+image build. If no data is piped during the interactive run, you will need to
+send the EOF signal by yourself by pressing `Ctrl+D`.
+
+Complete example of how to interactively run kaniko with `.tar.gz` Standard
+Input data, using docker:
+
+```shell
+echo -e 'FROM alpine \nRUN echo "created from standard input"' > Dockerfile | tar -cf - Dockerfile | gzip -9 | docker run \
+  --interactive -v $(pwd):/workspace ghcr.io/suhdev/kaniko/executor:latest \
+  --context tar://stdin \
+  --destination=<registry/repository:tag>
+```
+
+Complete example of how to interactively run kaniko with `.tar.gz` Standard
+Input data, using Kubernetes command line with a temporary container and
+completely dockerless:
+
+```shell
+echo -e 'FROM alpine \nRUN echo "created from standard input"' > Dockerfile | tar -cf - Dockerfile | gzip -9 | kubectl run kaniko \
+--rm --stdin=true \
+--image=ghcr.io/suhdev/kaniko/executor:latest --restart=Never \
+--overrides='{
+  "apiVersion": "v1",
+  "spec": {
+    "containers": [
+      {
+        "name": "kaniko",
+        "image": "ghcr.io/suhdev/kaniko/executor:latest",
+        "stdin": true,
+        "stdinOnce": true,
+        "args": [
+          "--dockerfile=Dockerfile",
+          "--context=tar://stdin",
+          "--destination=ghcr.io/acme/app:latest"
+        ],
+        "volumeMounts": [
+          {
+            "name": "cabundle",
+            "mountPath": "/kaniko/ssl/certs/"
+          },
+          {
+            "name": "docker-config",
+            "mountPath": "/kaniko/.docker/"
+          }
+        ]
+      }
+    ],
+    "volumes": [
+      {
+        "name": "cabundle",
+        "configMap": {
+          "name": "cabundle"
+        }
+      },
+      {
+        "name": "docker-config",
+        "configMap": {
+          "name": "docker-config"
+        }
+      }
+    ]
+  }
+}'
+```
+
 ## Git
 
 ```

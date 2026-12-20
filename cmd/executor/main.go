@@ -29,6 +29,7 @@ func main() {
 	defer s.Stop()
 
 	if err := cmd.RootCmd.Execute(); err != nil {
+		cmd.PrintHint(err)
 		os.Exit(1)
 	}
 }

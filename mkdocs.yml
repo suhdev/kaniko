@@ -1,0 +1,80 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The documentation site. Build it with `make docs-site`; the docs workflow
+# builds it with --strict on every change, so broken links fail CI.
+site_name: kaniko
+site_description: Build container images from a Dockerfile without a Docker daemon
+site_url: https://suhdev.github.io/kaniko/
+repo_url: https://github.com/suhdev/kaniko
+repo_name: suhdev/kaniko
+edit_uri: edit/main/docs/
+docs_dir: docs
+strict: true
+
+theme:
+  name: material
+  features:
+    - content.code.copy
+    - navigation.sections
+    - search.highlight
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
+
+exclude_docs: |
+  uplift/
+  design_proposals/
+  designdoc.md
+  testplan.md
+
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - Tutorial: tutorial.md
+  - CI recipes:
+      - GitHub Actions: ci/github-actions.md
+      - GitLab CI: ci/gitlab-ci.md
+      - Tekton: ci/tekton.md
+      - Argo Workflows: ci/argo-workflows.md
+      - Google Cloud Build: ci/google-cloud-build.md
+  - Guides:
+      - Build contexts: build-contexts.md
+      - Layer caching: caching.md
+      - Registries: registries.md
+      - RUN --mount: run-mount.md
+      - Multi-platform images: multi-platform.md
+      - Annotations and attestations: attestations.md
+      - Running kaniko in any image: root-dir.md
+      - Rootless builds: rootless.md
+      - Security: security.md
+      - Observability: observability.md
+  - Reference:
+      - Executor flags: reference/executor.md
+      - Warmer flags: reference/warmer.md
+      - Flag notes: reference/flag-notes.md
+      - Dockerfile compatibility: compatibility.md
+  - Troubleshooting: troubleshooting.md
+  - Limitations: limitations.md

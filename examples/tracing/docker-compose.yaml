@@ -1,0 +1,30 @@
+# Builds the Dockerfile next to this file with kaniko and sends the trace of
+# the build to Jaeger. See docs/observability.md.
+#
+#   docker compose up --abort-on-container-exit kaniko
+#   open http://localhost:16686 and pick the "kaniko" service
+#
+# Jaeger keeps running after the build: stop it with `docker compose down`.
+services:
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "16686:16686" # UI
+      - "4318:4318"   # OTLP over HTTP
+
+  kaniko:
+    # Tracing needs an executor image from v1.25.0 or later (or a main
+    # build tagged with its commit). KANIKO_IMAGE picks another one.
+    image: ${KANIKO_IMAGE:-ghcr.io/suhdev/kaniko/executor:latest}
+    depends_on:
+      jaeger:
+        condition: service_started
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      OTEL_SERVICE_NAME: kaniko-example
+    volumes:
+      - ./:/workspace:ro
+    command:
+      - --context=dir:///workspace
+      - --no-push
+      - --build-summary-file=/dev/stdout

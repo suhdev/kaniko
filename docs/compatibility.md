@@ -79,7 +79,7 @@ but it can differ from a BuildKit build (for example it is larger).
 `hack/conformance/run.sh` builds every case in `hack/conformance/testdata` with
 `docker buildx` and with the kaniko executor image, and compares the flattened
 filesystems (type, mode, owner, link target and content) and the image configs.
-The [Docker conformance workflow](../.github/workflows/conformance.yaml) runs it
+The [Docker conformance workflow](https://github.com/suhdev/kaniko/blob/main/.github/workflows/conformance.yaml) runs it
 nightly and on pull requests that change kaniko's code, and publishes the
 matrix in the job summary.
 

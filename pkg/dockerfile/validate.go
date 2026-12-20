@@ -17,7 +17,6 @@ limitations under the License.
 package dockerfile
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -184,9 +183,19 @@ func ReportUnsupportedFeatures(found []UnsupportedFeature, allow bool) error {
 	if len(errs) == 0 {
 		return nil
 	}
-	return errors.New(strings.Join(errs, "\n") +
+	return &UnsupportedFeaturesError{Features: errs}
+}
+
+// UnsupportedFeaturesError is the error of a Dockerfile that uses features
+// kaniko cannot build as docker buildx would.
+type UnsupportedFeaturesError struct {
+	Features []string
+}
+
+func (e *UnsupportedFeaturesError) Error() string {
+	return strings.Join(e.Features, "\n") +
 		"\nkaniko would build a different image than docker buildx; " +
-		"pass --allow-unsupported-features to ignore these and build anyway")
+		"pass --allow-unsupported-features to ignore these and build anyway"
 }
 
 func isSupportedSyntax(syntax string) bool {

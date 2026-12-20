@@ -4,12 +4,12 @@ This tutorial is for beginners who want to start using kaniko and aims to establ
 
 ## Table of Content
 
-1. [Prerequisities](#Prerequisities)
-2. [Prepare config files for kaniko](#Prepare-config-files-for-kaniko)
-3. [Prepare the local mounted directory](#Prepare-the-local-mounted-directory)
-4. [Create a Secret that holds your authorization token](#Create-a-Secret-that-holds-your-authorization-token)
-5. [Create resources in kubernetes](#Create-resources-in-kubernetes)
-6. [Pull the image and test](#Pull-the-image-and-test)
+1. [Prerequisities](#prerequisities)
+2. [Prepare config files for kaniko](#prepare-config-files-for-kaniko)
+3. [Prepare the local mounted directory](#prepare-the-local-mounted-directory)
+4. [Create a Secret that holds your authorization token](#create-a-secret-that-holds-your-authorization-token)
+5. [Create resources in kubernetes](#create-resources-in-kubernetes)
+6. [Pull the image and test](#pull-the-image-and-test)
 
 ## Prerequisities
 
@@ -20,9 +20,9 @@ This tutorial is for beginners who want to start using kaniko and aims to establ
 
 Prepare several config files to create resources in kubernetes, which are:
 
-- [pod.yaml](../examples/pod.yaml) is for starting a kaniko container to build the example image.
-- [volume.yaml](../examples/volume.yaml) is for creating a persistent volume used as kaniko build context.
-- [volume-claim.yaml](../examples/volume-claim.yaml) is for creating a persistent volume claim which will mounted in the kaniko container.
+- [pod.yaml](https://github.com/suhdev/kaniko/blob/main/examples/pod.yaml) is for starting a kaniko container to build the example image.
+- [volume.yaml](https://github.com/suhdev/kaniko/blob/main/examples/volume.yaml) is for creating a persistent volume used as kaniko build context.
+- [volume-claim.yaml](https://github.com/suhdev/kaniko/blob/main/examples/volume-claim.yaml) is for creating a persistent volume claim which will mounted in the kaniko container.
 
 ## Prepare the local mounted directory
 

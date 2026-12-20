@@ -17,6 +17,7 @@ limitations under the License.
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -38,10 +39,14 @@ import (
 	"github.com/suhdev/kaniko/pkg/config"
 	"github.com/suhdev/kaniko/pkg/constants"
 	"github.com/suhdev/kaniko/pkg/executor"
+	"github.com/suhdev/kaniko/pkg/hints"
 	"github.com/suhdev/kaniko/pkg/logging"
+	"github.com/suhdev/kaniko/pkg/progress"
 	"github.com/suhdev/kaniko/pkg/timing"
+	"github.com/suhdev/kaniko/pkg/tracing"
 	"github.com/suhdev/kaniko/pkg/util"
 	"github.com/suhdev/kaniko/pkg/util/proc"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 var (
@@ -51,6 +56,9 @@ var (
 	logLevel     string
 	logFormat    string
 	logTimestamp bool
+
+	buildSummary     bool
+	buildSummaryFile string
 )
 
 func init() {
@@ -58,6 +66,8 @@ func init() {
 	RootCmd.PersistentFlags().StringVar(&logFormat, "log-format", logging.FormatColor, "Log format (text, color, json)")
 	RootCmd.PersistentFlags().BoolVar(&logTimestamp, "log-timestamp", logging.DefaultLogTimestamp, "Timestamp in log output")
 	RootCmd.PersistentFlags().BoolVarP(&force, "force", "", false, "Force building outside of a container")
+	RootCmd.PersistentFlags().BoolVar(&buildSummary, "build-summary", true, "Log a summary of the build at the end: every step with its time and cache status.")
+	RootCmd.PersistentFlags().StringVar(&buildSummaryFile, "build-summary-file", "", "Write the build summary as JSON to this file.")
 
 	addKanikoOptionsFlags()
 	addHiddenFlags(RootCmd)
@@ -146,7 +156,8 @@ func validateOutputFlags() error {
 
 // RootCmd is the kaniko command that is run
 var RootCmd = &cobra.Command{
-	Use: "executor",
+	Use:   "executor",
+	Short: "Build a container image from a Dockerfile, without a Docker daemon, and push it",
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		if cmd.Use == "executor" {
 
@@ -226,29 +237,27 @@ var RootCmd = &cobra.Command{
 		return nil
 	},
 	Run: func(cmd *cobra.Command, args []string) {
-		if !checkContained() && !config.InRootDir() {
-			if !force {
-				exit(errors.New("kaniko should only be run inside of a container, run with the --force flag if you are sure you want to continue"))
-			}
-			logrus.Warn("Kaniko is being run outside of a container. This can have dangerous effects on your system")
-		}
-		if !opts.NoPush || opts.CacheRepo != "" {
-			if err := executor.CheckPushPermissions(opts); err != nil {
-				exit(fmt.Errorf("error checking push permissions -- make sure you entered the correct tag name, and that you are authenticated correctly, and try again: %w", err))
-			}
-		}
-		if err := resolveRelativePaths(); err != nil {
-			exit(fmt.Errorf("error resolving relative paths to absolute paths: %w", err))
-		}
-		if err := os.Chdir("/"); err != nil {
-			exit(fmt.Errorf("error changing to root dir: %w", err))
-		}
-		results, err := executor.BuildPlatforms(opts)
+		ctx := context.Background()
+		shutdownTracing, err := tracing.Init(ctx)
 		if err != nil {
-			exit(fmt.Errorf("error building image: %w", err))
+			logrus.Warnf("Tracing is off: %v", err)
 		}
-		if err := executor.Publish(results, opts); err != nil {
-			exit(fmt.Errorf("error pushing image: %w", err))
+		ctx, span := tracing.Start(tracing.ParentFromEnv(ctx, os.Getenv), "kaniko build",
+			attribute.String("kaniko.dockerfile", opts.DockerfileSource),
+			attribute.String("kaniko.context", opts.ContextSource),
+			attribute.StringSlice("kaniko.destinations", opts.Destinations))
+		rec := progress.New(ctx)
+		progress.SetDefault(rec)
+
+		err = build()
+		rec.Finish(err)
+		tracing.End(span, err)
+		reportSummary(rec)
+		if err := shutdownTracing(context.Background()); err != nil {
+			logrus.Warnf("Sending traces: %v", err)
+		}
+		if err != nil {
+			exit(err)
 		}
 
 		benchmarkFile := os.Getenv("BENCHMARK_FILE")
@@ -280,6 +289,70 @@ var RootCmd = &cobra.Command{
 			}
 		}
 	},
+}
+
+// build builds and pushes the image.
+func build() error {
+	if !checkContained() && !config.InRootDir() {
+		if !force {
+			return errors.New("kaniko should only be run inside of a container, run with the --force flag if you are sure you want to continue")
+		}
+		logrus.Warn("Kaniko is being run outside of a container. This can have dangerous effects on your system")
+	}
+	if !opts.NoPush || opts.CacheRepo != "" {
+		end := progress.Current().Phase("check push permissions")
+		err := executor.CheckPushPermissions(opts)
+		end(err)
+		if err != nil {
+			return fmt.Errorf("error checking push permissions -- make sure you entered the correct tag name, and that you are authenticated correctly, and try again: %w", err)
+		}
+	}
+	if err := resolveRelativePaths(); err != nil {
+		return fmt.Errorf("error resolving relative paths to absolute paths: %w", err)
+	}
+	if err := os.Chdir("/"); err != nil {
+		return fmt.Errorf("error changing to root dir: %w", err)
+	}
+	results, err := executor.BuildPlatforms(opts)
+	if err != nil {
+		return fmt.Errorf("error building image: %w", err)
+	}
+	if err := executor.Publish(results, opts); err != nil {
+		return fmt.Errorf("error pushing image: %w", err)
+	}
+	return nil
+}
+
+// reportSummary prints the build summary and writes it to
+// --build-summary-file.
+func reportSummary(rec *progress.Recorder) {
+	summary := rec.Summary()
+	if buildSummary && len(summary.Stages) > 0 {
+		if logFormat == logging.FormatJSON {
+			logrus.WithField("summary", summary).Info("Build summary")
+		} else if err := summary.WriteTable(logrus.StandardLogger().Out); err != nil {
+			logrus.Warnf("Printing the build summary: %v", err)
+		}
+	}
+	if buildSummaryFile == "" {
+		return
+	}
+	f, err := os.Create(buildSummaryFile)
+	if err != nil {
+		logrus.Warnf("Writing the build summary: %v", err)
+		return
+	}
+	defer f.Close()
+	if err := summary.WriteJSON(f); err != nil {
+		logrus.Warnf("Writing the build summary: %v", err)
+	}
+}
+
+// PrintHint prints advice on how to fix err, if kaniko has some.
+func PrintHint(err error) {
+	if h, ok := hints.For(err); ok {
+		fmt.Fprintf(os.Stderr, "hint: %s\n      More: %s\n", h.Text, h.URL())
+	}
 }
 
 // addKanikoOptionsFlags configures opts
@@ -590,6 +663,7 @@ func exit(err error) {
 // exits with the given error and exit code
 func exitWithCode(err error, exitCode int) {
 	fmt.Fprintln(os.Stderr, err)
+	PrintHint(err)
 	os.Exit(exitCode)
 }
 
