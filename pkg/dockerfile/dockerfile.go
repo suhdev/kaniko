@@ -372,6 +372,13 @@ func skipUnusedStages(stages []instructions.Stage, lastStageIndex *int, target s
 					if !stagesDependencies[stageName] {
 						stagesDependencies[stageName] = true
 					}
+				case *instructions.RunCommand:
+					for _, stageName := range RunMountsFrom(cmd) {
+						if fromIndex, err := strconv.Atoi(stageName); err == nil && fromIndex < len(stages) {
+							stageName = stages[fromIndex].Name
+						}
+						stagesDependencies[strings.ToLower(stageName)] = true
+					}
 				}
 			}
 			if i != idx {

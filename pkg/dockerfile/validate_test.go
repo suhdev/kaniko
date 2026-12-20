@@ -71,7 +71,7 @@ FROM busybox
 			want:       []string{"1:FROM --platform:warning"},
 		},
 		{
-			name: "RUN --mount types",
+			name: "RUN --mount types are supported",
 			dockerfile: `FROM busybox
 RUN --mount=type=cache,target=/root/.cache echo
 RUN --mount=type=secret,id=foo cat /run/secrets/foo
@@ -79,13 +79,11 @@ RUN --mount=type=ssh ssh-add -l
 RUN --mount=type=bind,source=a,target=/a ls /a
 RUN --mount=type=tmpfs,target=/tmp ls
 `,
-			want: []string{
-				"2:RUN --mount=type=cache:warning",
-				"3:RUN --mount=type=secret:error",
-				"4:RUN --mount=type=ssh:error",
-				"5:RUN --mount=type=bind:error",
-				"6:RUN --mount=type=tmpfs:error",
-			},
+		},
+		{
+			name:       "RUN --mount with invalid options",
+			dockerfile: "FROM busybox\nRUN --mount=type=bind,target=/a,size=1m ls /a\n",
+			want:       []string{"2:RUN --mount (:error"},
 		},
 		{
 			name:       "RUN --security=insecure",
@@ -104,8 +102,8 @@ RUN --mount=type=tmpfs,target=/tmp ls
 		},
 		{
 			name:       "unsupported ONBUILD trigger",
-			dockerfile: "FROM busybox\nONBUILD RUN --mount=type=secret,id=x cat /run/secrets/x\n",
-			want:       []string{"2:RUN --mount=type=secret:error"},
+			dockerfile: "FROM busybox\nONBUILD RUN --security=insecure echo\n",
+			want:       []string{"2:RUN --security=insecure:error"},
 		},
 	}
 	for _, tt := range tests {
@@ -135,17 +133,17 @@ RUN --mount=type=tmpfs,target=/tmp ls
 
 func TestReportUnsupportedFeatures(t *testing.T) {
 	found := []UnsupportedFeature{
-		{Line: 2, Instruction: "RUN --mount=type=cache,target=/c x", Feature: "RUN --mount=type=cache", Severity: SeverityWarning},
-		{Line: 3, Instruction: "RUN --mount=type=secret,id=s x", Feature: "RUN --mount=type=secret", Severity: SeverityError},
+		{Line: 2, Instruction: "FROM --platform=linux/arm64 busybox", Feature: "FROM --platform", Severity: SeverityWarning},
+		{Line: 3, Instruction: "RUN --security=insecure x", Feature: "RUN --security=insecure", Severity: SeverityError},
 	}
 	err := ReportUnsupportedFeatures(found, false)
 	if err == nil {
 		t.Fatal("expected an error")
 	}
-	if !strings.Contains(err.Error(), "Dockerfile:3: RUN --mount=type=secret is not supported") {
+	if !strings.Contains(err.Error(), "Dockerfile:3: RUN --security=insecure is not supported") {
 		t.Errorf("error does not name the line and feature: %v", err)
 	}
-	if strings.Contains(err.Error(), "type=cache") {
+	if strings.Contains(err.Error(), "FROM --platform") {
 		t.Errorf("warnings must not fail the build: %v", err)
 	}
 	if !strings.Contains(err.Error(), "--allow-unsupported-features") {
@@ -161,7 +159,7 @@ func TestReportUnsupportedFeatures(t *testing.T) {
 
 func TestParseStagesFailsOnUnsupportedFeatures(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "Dockerfile")
-	if err := os.WriteFile(path, []byte("FROM busybox\nRUN --mount=type=secret,id=s cat /run/secrets/s\n"), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte("FROM busybox\nRUN --security=insecure echo\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := ParseStages(&config.KanikoOptions{DockerfilePath: path}); err == nil {

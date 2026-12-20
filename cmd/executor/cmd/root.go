@@ -284,7 +284,11 @@ func addKanikoOptionsFlags() {
 	RootCmd.PersistentFlags().BoolVarP(&opts.IgnoreVarRun, "ignore-var-run", "", true, "Ignore /var/run directory when taking image snapshot. Set it to false to preserve /var/run/ in destination image.")
 	RootCmd.PersistentFlags().VarP(&opts.Labels, "label", "", "Set metadata for an image. Set it repeatedly for multiple labels.")
 	RootCmd.PersistentFlags().BoolVarP(&opts.SkipUnusedStages, "skip-unused-stages", "", false, "Build only used stages if defined to true. Otherwise it builds by default all stages, even the unnecessaries ones until it reaches the target stage / end of Dockerfile")
-	RootCmd.PersistentFlags().BoolVarP(&opts.AllowUnsupportedFeatures, "allow-unsupported-features", "", false, "Warn instead of failing when the Dockerfile uses a feature kaniko does not implement (for example RUN --mount=type=secret). The unsupported part is ignored, which can produce a different image than docker buildx.")
+	RootCmd.PersistentFlags().BoolVarP(&opts.AllowUnsupportedFeatures, "allow-unsupported-features", "", false, "Warn instead of failing when the Dockerfile uses a feature kaniko does not implement (for example RUN --security=insecure). The unsupported part is ignored, which can produce a different image than docker buildx.")
+	RootCmd.PersistentFlags().VarP(&opts.Secrets, "secret", "", "Secret that RUN --mount=type=secret can use, as for docker buildx: 'id=mysecret,src=/path/to/file' or 'id=mysecret,env=VARIABLE'. Set it repeatedly for multiple secrets.")
+	RootCmd.PersistentFlags().VarP(&opts.SSH, "ssh", "", "SSH agent socket or private keys that RUN --mount=type=ssh can use, as for docker buildx: 'default', 'default=$SSH_AUTH_SOCK' or 'id=/path/to/key[,/path/to/key]'. Set it repeatedly for multiple ids.")
+	RootCmd.PersistentFlags().StringVarP(&opts.MountCacheDir, "mount-cache-dir", "", "", "Directory that holds the caches of RUN --mount=type=cache. Mount a volume here to keep them between builds. Defaults to the 'mounts' directory under --cache-dir if that exists, and to <kaniko-dir>/mount-cache otherwise.")
+	RootCmd.PersistentFlags().StringVarP(&opts.MountCacheMaxSize, "mount-cache-max-size", "", "", "Prune the least recently used caches of RUN --mount=type=cache after the build until they take at most this size, such as 10GB. Unlimited by default.")
 	RootCmd.PersistentFlags().BoolVarP(&opts.RunV2, "use-new-run", "", false, "Use the experimental run implementation for detecting changes without requiring file system snapshots.")
 	RootCmd.PersistentFlags().Var(&opts.Git, "git", "Branch to clone if build context is a git repository")
 	RootCmd.PersistentFlags().BoolVarP(&opts.CacheCopyLayers, "cache-copy-layers", "", false, "Caches copy layers")
@@ -466,6 +470,7 @@ func resolveRelativePaths() error {
 		&opts.DockerfilePath,
 		&opts.SrcContext,
 		&opts.CacheDir,
+		&opts.MountCacheDir,
 		&opts.TarPath,
 		&opts.DigestFile,
 		&opts.ImageNameDigestFile,

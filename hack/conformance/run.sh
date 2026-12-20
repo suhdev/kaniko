@@ -35,6 +35,8 @@
 # the features it covers, and its build context. Optional files in it:
 #   kaniko-docker-args  extra arguments for "docker run" of the executor
 #   compare-ignore      comma-separated paths left out of the filesystem comparison
+#   secrets             one ID=FILE line per secret, FILE relative to the case, passed
+#                       to both builders with --secret
 #   known-differences   the expected output of the comparison, for documented gaps;
 #                       the case passes as long as the differences stay exactly these
 
@@ -73,8 +75,18 @@ for c in "${cases[@]}"; do
   features=$(sed -n 's/^# features: //p' "$dir/Dockerfile" | sed 's/; /<br>/g')
   echo "=== $c"
 
+  case_buildx_args=()
+  case_kaniko_flags=()
+  if [[ -f "$dir/secrets" ]]; then
+    while IFS='=' read -r id file; do
+      [[ -n "$id" ]] || continue
+      case_buildx_args+=(--secret "id=$id,src=$dir/$file")
+      case_kaniko_flags+=(--secret "id=$id,src=/workspace/$file")
+    done <"$dir/secrets"
+  fi
+
   result="✅ match"
-  if ! docker buildx build "${buildx_args[@]}" --no-cache --pull \
+  if ! docker buildx build "${buildx_args[@]}" ${case_buildx_args[@]+"${case_buildx_args[@]}"} --no-cache --pull \
       --output "type=docker,dest=$o/buildx.tar" "$dir" >"$o/buildx.log" 2>&1; then
     result="⚠️ docker buildx failed"
   else
@@ -87,7 +99,7 @@ for c in "${cases[@]}"; do
         -v "$dir:/workspace:ro" -v "$o:/out" "$KANIKO_IMAGE" \
         --context dir:///workspace --dockerfile /workspace/Dockerfile \
         --no-push --tar-path /out/kaniko.tar --destination "conformance/$c:latest" \
-        ${KANIKO_FLAGS:-} >"$o/kaniko.log" 2>&1; then
+        ${case_kaniko_flags[@]+"${case_kaniko_flags[@]}"} ${KANIKO_FLAGS:-} >"$o/kaniko.log" 2>&1; then
       result="❌ kaniko failed"
     else
       ignore=""

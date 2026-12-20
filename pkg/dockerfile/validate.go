@@ -131,15 +131,9 @@ func unsupportedInCommand(cmd instructions.Command) []UnsupportedFeature {
 		if slices.Contains(c.FlagsUsed, "mount") {
 			// The parser defers reading mount options until variables are expanded.
 			// Expanding with the identity function reads them as written.
+			// Every mount type is implemented, so only report options that do not parse.
 			if err := c.Expand(func(word string) (string, error) { return word, nil }); err != nil {
 				add("RUN --mount ("+err.Error()+")", SeverityError)
-			}
-			for _, m := range instructions.GetMounts(c) {
-				if m.Type == instructions.MountTypeCache {
-					add("RUN --mount=type=cache (the command runs without the cache, and its files are kept in the layer)", SeverityWarning)
-					continue
-				}
-				add(fmt.Sprintf("RUN --mount=type=%s", m.Type), SeverityError)
 			}
 		}
 		if slices.Contains(c.FlagsUsed, "security") && instructions.GetSecurity(c) == instructions.SecurityInsecure {

@@ -1165,11 +1165,11 @@ and
 #### Flag `--allow-unsupported-features`
 
 kaniko fails a build whose Dockerfile uses a feature it does not implement,
-such as `RUN --mount=type=secret`, and names each one with its line number,
+such as `RUN --security=insecure`, and names each one with its line number,
 because ignoring them would build a different image than `docker buildx`. Set
 this flag to log them as warnings and build anyway. Features that only change
-how efficiently the image is built, such as `RUN --mount=type=cache`, are
-always just warnings. See [Dockerfile compatibility](docs/compatibility.md).
+how the image is built, such as `FROM --platform`, are always just warnings.
+See [Dockerfile compatibility](docs/compatibility.md).
 
 #### Flag `--build-arg`
 
@@ -1323,6 +1323,20 @@ Defaults to `color`.
 Set this flag as `--log-timestamp=<true|false>` to add timestamps to
 `<text|color>` log format. Defaults to `false`.
 
+#### Flag `--mount-cache-dir`
+
+Set this flag to the directory that holds the caches of
+`RUN --mount=type=cache`. Defaults to the `mounts` directory under
+`--cache-dir` when that directory exists, and to `/kaniko/mount-cache`
+otherwise. Mount a volume there to keep the caches between builds. See
+[RUN --mount](docs/run-mount.md#caches).
+
+#### Flag `--mount-cache-max-size`
+
+Set this flag, such as `--mount-cache-max-size=10GB`, to delete the least
+recently used caches of `RUN --mount=type=cache` after the build until they fit
+in that size. Unlimited by default.
+
 #### Flag `--no-push`
 
 Set this flag if you only want to build the image, without pushing to a
@@ -1473,6 +1487,22 @@ You can set `--skip-tls-verify-registry <registry-name>` to skip TLS certificate
 validation when accessing the specified registry. It is supposed to be used for
 testing purposes only and should not be used in production! You can set it
 multiple times for multiple registries.
+
+#### Flag `--secret`
+
+Set this flag to give `RUN --mount=type=secret` a secret, in the same format as
+`docker buildx build --secret`: `id=npmrc,src=/path/to/file` or
+`id=token,env=VARIABLE`. Set it repeatedly for multiple secrets. Secrets are
+never written to a layer, logged or added to a cache key. See
+[RUN --mount](docs/run-mount.md#secrets).
+
+#### Flag `--ssh`
+
+Set this flag to give `RUN --mount=type=ssh` an SSH agent, in the same format as
+`docker buildx build --ssh`: `default` forwards `$SSH_AUTH_SOCK`,
+`default=/path/to/agent.sock` forwards that agent, and
+`default=/path/to/key[,/path/to/key]` serves those keys. See
+[RUN --mount](docs/run-mount.md#ssh).
 
 #### Flag `--skip-unused-stages`
 

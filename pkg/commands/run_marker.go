@@ -28,16 +28,17 @@ import (
 
 type RunMarkerCommand struct {
 	BaseCommand
-	cmd      *instructions.RunCommand
-	Files    []string
-	shdCache bool
+	cmd         *instructions.RunCommand
+	fileContext util.FileContext
+	Files       []string
+	shdCache    bool
 }
 
 func (r *RunMarkerCommand) ExecuteCommand(config *v1.Config, buildArgs *dockerfile.BuildArgs) error {
 	// run command `touch filemarker`
 	logrus.Debugf("Using new RunMarker command")
 	prevFilesMap, _ := util.GetFSInfoMap("/", map[string]os.FileInfo{})
-	if err := runCommandInExec(config, buildArgs, r.cmd); err != nil {
+	if err := runCommandInExec(config, buildArgs, r.cmd, r.fileContext); err != nil {
 		return err
 	}
 	_, r.Files = util.GetFSInfoMap("/", prevFilesMap)
@@ -67,9 +68,10 @@ func (r *RunMarkerCommand) IsArgsEnvsRequiredInCache() bool {
 func (r *RunMarkerCommand) CacheCommand(img v1.Image) DockerCommand {
 
 	return &CachingRunCommand{
-		img:       img,
-		cmd:       r.cmd,
-		extractFn: util.ExtractFile,
+		img:         img,
+		cmd:         r.cmd,
+		fileContext: r.fileContext,
+		extractFn:   util.ExtractFile,
 	}
 }
 
@@ -89,6 +91,10 @@ func (r *RunMarkerCommand) ShouldDetectDeletedFiles() bool {
 	return true
 }
 
-func (r *RunMarkerCommand) ExtraCacheKeys([]string) ([]string, error) {
-	return heredocCacheKeys(r.cmd), nil
+func (r *RunMarkerCommand) ExtraCacheKeys(envs []string) ([]string, error) {
+	return runCacheKeys(r.cmd, envs)
+}
+
+func (r *RunMarkerCommand) FilesUsedFromContext(config *v1.Config, buildArgs *dockerfile.BuildArgs) ([]string, error) {
+	return runMountContextFiles(config, buildArgs, r.cmd, r.fileContext)
 }

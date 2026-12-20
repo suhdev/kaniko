@@ -17,6 +17,7 @@ limitations under the License.
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -34,8 +35,9 @@ import (
 
 type RunCommand struct {
 	BaseCommand
-	cmd      *instructions.RunCommand
-	shdCache bool
+	cmd         *instructions.RunCommand
+	fileContext util.FileContext
+	shdCache    bool
 }
 
 // for testing
@@ -48,10 +50,22 @@ func (r *RunCommand) IsArgsEnvsRequiredInCache() bool {
 }
 
 func (r *RunCommand) ExecuteCommand(config *v1.Config, buildArgs *dockerfile.BuildArgs) error {
-	return runCommandInExec(config, buildArgs, r.cmd)
+	return runCommandInExec(config, buildArgs, r.cmd, r.fileContext)
 }
 
-func runCommandInExec(config *v1.Config, buildArgs *dockerfile.BuildArgs, cmdRun *instructions.RunCommand) error {
+func runCommandInExec(config *v1.Config, buildArgs *dockerfile.BuildArgs, cmdRun *instructions.RunCommand, fileContext util.FileContext) (err error) {
+	mounts, err := runMounts(config, buildArgs, cmdRun, fileContext)
+	if err != nil {
+		return err
+	}
+	if mounts != nil {
+		defer func() {
+			if cerr := mounts.Close(); cerr != nil && err == nil {
+				err = fmt.Errorf("removing RUN mounts: %w", cerr)
+			}
+		}()
+	}
+
 	var newCommand []string
 	if cmdRun.PrependShell {
 		// This is the default shell on Linux
@@ -120,6 +134,10 @@ func runCommandInExec(config *v1.Config, buildArgs *dockerfile.BuildArgs, cmdRun
 	if err != nil {
 		return fmt.Errorf("adding default HOME variable: %w", err)
 	}
+	if mounts != nil {
+		// These can hold secrets: never log them.
+		env = append(env, mounts.Env()...)
+	}
 
 	cmd.Env = env
 
@@ -132,13 +150,15 @@ func runCommandInExec(config *v1.Config, buildArgs *dockerfile.BuildArgs, cmdRun
 	if err != nil {
 		return fmt.Errorf("getting group id for process: %w", err)
 	}
-	if err := cmd.Wait(); err != nil {
-		return fmt.Errorf("waiting for process to exit: %w", err)
-	}
-
-	//it's not an error if there are no grandchildren
-	if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && err.Error() != "no such process" {
+	waitErr := cmd.Wait()
+	// Kill any process the command left behind, also when it failed, so that
+	// nothing still uses the mounts when they are removed.
+	// It's not an error if there are no grandchildren.
+	if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return err
+	}
+	if waitErr != nil {
+		return fmt.Errorf("waiting for process to exit: %w", waitErr)
 	}
 	return nil
 }
@@ -184,9 +204,10 @@ func (r *RunCommand) ProvidesFilesToSnapshot() bool {
 func (r *RunCommand) CacheCommand(img v1.Image) DockerCommand {
 
 	return &CachingRunCommand{
-		img:       img,
-		cmd:       r.cmd,
-		extractFn: util.ExtractFile,
+		img:         img,
+		cmd:         r.cmd,
+		fileContext: r.fileContext,
+		extractFn:   util.ExtractFile,
 	}
 }
 
@@ -208,6 +229,7 @@ type CachingRunCommand struct {
 	img            v1.Image
 	extractedFiles []string
 	cmd            *instructions.RunCommand
+	fileContext    util.FileContext
 	extractFn      util.ExtractFunction
 }
 
@@ -274,10 +296,18 @@ func setWorkDirIfExists(workdir string) string {
 	return ""
 }
 
-func (r *RunCommand) ExtraCacheKeys([]string) ([]string, error) {
-	return heredocCacheKeys(r.cmd), nil
+func (r *RunCommand) ExtraCacheKeys(envs []string) ([]string, error) {
+	return runCacheKeys(r.cmd, envs)
 }
 
-func (cr *CachingRunCommand) ExtraCacheKeys([]string) ([]string, error) {
-	return heredocCacheKeys(cr.cmd), nil
+func (cr *CachingRunCommand) ExtraCacheKeys(envs []string) ([]string, error) {
+	return runCacheKeys(cr.cmd, envs)
+}
+
+func (r *RunCommand) FilesUsedFromContext(config *v1.Config, buildArgs *dockerfile.BuildArgs) ([]string, error) {
+	return runMountContextFiles(config, buildArgs, r.cmd, r.fileContext)
+}
+
+func (cr *CachingRunCommand) FilesUsedFromContext(config *v1.Config, buildArgs *dockerfile.BuildArgs) ([]string, error) {
+	return runMountContextFiles(config, buildArgs, cr.cmd, cr.fileContext)
 }
