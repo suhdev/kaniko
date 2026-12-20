@@ -50,7 +50,9 @@ is not affiliated with Google.
 
 - **Images:** `ghcr.io/suhdev/kaniko/executor` (tags `latest`, `vX.Y.Z`,
   `debug`, `slim` and their versioned forms) and
-  `ghcr.io/suhdev/kaniko/warmer`, for `linux/amd64`, `linux/arm64`,
+  `ghcr.io/suhdev/kaniko/warmer` (also on Docker Hub as `kaniko-executor`
+  and `kaniko-warmer` once the repository's `DOCKERHUB_NAMESPACE` variable
+  is set), for `linux/amd64`, `linux/arm64`,
   `linux/s390x` and `linux/ppc64le`, signed with cosign and carrying SBOM and
   provenance attestations ([verifying them](docs/security.md#verifying-kaniko-images)).
 - **Migrating from upstream:** replace `gcr.io/kaniko-project/executor` with

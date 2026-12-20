@@ -5,6 +5,10 @@ name: Build images
 # - pull_request: build for linux/amd64 only, nothing is pushed.
 # - push to main: build all platforms, push ghcr.io/<owner>/kaniko/<image>:<sha>[-debug|-slim],
 #   sign keylessly and attach SBOM and provenance attestations.
+#   When the DOCKERHUB_NAMESPACE variable is set (with the DOCKERHUB_USERNAME
+#   and DOCKERHUB_TOKEN secrets), the same images also go to
+#   docker.io/<namespace>/kaniko-<image> with the same tags, signatures and
+#   attestations.
 # - workflow_call (from release.yaml): as for main, and additionally tag the
 #   images with the release version and latest/debug/slim.
 on:
@@ -71,6 +75,7 @@ jobs:
     env:
       PUSH: ${{ github.event_name != 'pull_request' }}
       RELEASE_TAG: ${{ inputs.release-tag }}
+      DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,11 +106,23 @@ jobs:
         fi
         echo "version=${version}" >> "$GITHUB_OUTPUT"
 
-        tags="${repo}:${sha}${SUFFIX}"
-        if [[ -n "${RELEASE_TAG}" ]]; then
-          tags+=$'\n'"${repo}:${RELEASE_TAG}${SUFFIX}"
-          tags+=$'\n'"${repo}:${FLOATING_TAG}"
+        # Every repository the image goes to: ghcr.io, and Docker Hub when
+        # DOCKERHUB_NAMESPACE is set.
+        repos="${repo}"
+        if [[ -n "${DOCKERHUB_NAMESPACE}" ]]; then
+          repos+=" docker.io/${DOCKERHUB_NAMESPACE,,}/kaniko-${IMAGE_NAME}"
         fi
+        echo "repos=${repos}" >> "$GITHUB_OUTPUT"
+
+        tags=""
+        for r in ${repos}; do
+          [[ -z "${tags}" ]] || tags+=$'\n'
+          tags+="${r}:${sha}${SUFFIX}"
+          if [[ -n "${RELEASE_TAG}" ]]; then
+            tags+=$'\n'"${r}:${RELEASE_TAG}${SUFFIX}"
+            tags+=$'\n'"${r}:${FLOATING_TAG}"
+          fi
+        done
         {
           echo "tags<<EOF"
           echo "${tags}"
@@ -125,6 +142,12 @@ jobs:
         registry: ghcr.io
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
+
+    - if: env.PUSH == 'true' && env.DOCKERHUB_NAMESPACE != ''
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        username: ${{ secrets.DOCKERHUB_USERNAME }}
+        password: ${{ secrets.DOCKERHUB_TOKEN }}
 
     - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       with:
@@ -161,8 +184,10 @@ jobs:
     - if: env.PUSH == 'true'
       name: Sign image
       env:
-        IMAGE: ${{ steps.meta.outputs.repo }}@${{ steps.build-and-push.outputs.digest }}
-      run: cosign sign --yes "${IMAGE}"
+        REPOS: ${{ steps.meta.outputs.repos }}
+        DIGEST: ${{ steps.build-and-push.outputs.digest }}
+      run: |
+        for r in ${REPOS}; do cosign sign --yes "${r}@${DIGEST}"; done
 
     # Signed SPDX SBOM, verifiable with `cosign verify-attestation --type spdxjson`.
     - if: env.PUSH == 'true'
@@ -176,13 +201,23 @@ jobs:
     - if: env.PUSH == 'true'
       name: Attest SBOM
       env:
-        IMAGE: ${{ steps.meta.outputs.repo }}@${{ steps.build-and-push.outputs.digest }}
-      run: cosign attest --yes --type spdxjson --predicate sbom.spdx.json "${IMAGE}"
+        REPOS: ${{ steps.meta.outputs.repos }}
+        DIGEST: ${{ steps.build-and-push.outputs.digest }}
+      run: |
+        for r in ${REPOS}; do
+          cosign attest --yes --type spdxjson --predicate sbom.spdx.json "${r}@${DIGEST}"
+        done
 
     # SLSA build provenance, verifiable with `gh attestation verify`.
     - if: env.PUSH == 'true'
       uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
       with:
         subject-name: ${{ steps.meta.outputs.repo }}
+        subject-digest: ${{ steps.build-and-push.outputs.digest }}
+        push-to-registry: true
+    - if: env.PUSH == 'true' && env.DOCKERHUB_NAMESPACE != ''
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-name: index.docker.io/${{ vars.DOCKERHUB_NAMESPACE }}/kaniko-${{ matrix.image-name }}
         subject-digest: ${{ steps.build-and-push.outputs.digest }}
         push-to-registry: true
