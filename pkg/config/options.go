@@ -91,6 +91,9 @@ type KanikoOptions struct {
 	ForceBuildMetadata       bool
 	InitialFSUnpacked        bool
 	SkipPushPermissionCheck  bool
+	// AllowUnsupportedFeatures downgrades errors about Dockerfile features
+	// kaniko does not implement to warnings.
+	AllowUnsupportedFeatures bool
 }
 
 type KanikoGitOptions struct {

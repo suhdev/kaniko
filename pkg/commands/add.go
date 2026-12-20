@@ -19,11 +19,14 @@ package commands
 import (
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"strings"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
 
+	kConfig "github.com/suhdev/kaniko/pkg/config"
 	"github.com/suhdev/kaniko/pkg/dockerfile"
 
 	"github.com/sirupsen/logrus"
@@ -43,8 +46,12 @@ type AddCommand struct {
 //     - destination will have permissions of 0600
 //     - If remote file has HTTP Last-Modified header, we set the mtime of the file to that timestamp
 //     - If dest doesn't end with a slash, the filepath is inferred to be <dest>/<filename>
-//  2. If <src> is a local tar archive:
-//     - it is unpacked at the dest, as 'tar -x' would
+//     - With --checksum the content must match the given digest
+//     - With --unpack=true a tar archive is unpacked at the dest
+//  2. If <src> is a git repository URL, it is cloned and its files are added to dest
+//     (the .git directory only with --keep-git-dir)
+//  3. If <src> is a local tar archive:
+//     - it is unpacked at the dest, as 'tar -x' would, unless --unpack=false
 func (a *AddCommand) ExecuteCommand(config *v1.Config, buildArgs *dockerfile.BuildArgs) error {
 	replacementEnvs := buildArgs.ReplacementEnvs(config.Env)
 
@@ -61,55 +68,93 @@ func (a *AddCommand) ExecuteCommand(config *v1.Config, buildArgs *dockerfile.Bui
 		return fmt.Errorf("getting user group from chown: %w", err)
 	}
 
-	srcs, dest, err := util.ResolveEnvAndWildcards(a.cmd.SourcesAndDest, a.fileContext, replacementEnvs)
+	checksum, err := util.ResolveEnvironmentReplacement(a.cmd.Checksum, replacementEnvs, false)
 	if err != nil {
-		return err
+		return fmt.Errorf("resolving checksum: %w", err)
+	}
+
+	// Git sources are handled before wildcard resolution, which would treat
+	// user@host:path URLs as local paths.
+	var pathSrcs []string
+	for _, raw := range a.cmd.SourcePaths {
+		src, err := util.ResolveEnvironmentReplacement(raw, replacementEnvs, false)
+		if err != nil {
+			return err
+		}
+		gitSrc, ok := util.ParseGitSource(src)
+		if !ok {
+			if checksum != "" && !util.IsSrcRemoteFileURL(src) {
+				return fmt.Errorf("ADD --checksum is only supported for remote sources, not %s", src)
+			}
+			pathSrcs = append(pathSrcs, raw)
+			continue
+		}
+		dest, err := util.ResolveEnvironmentReplacement(a.cmd.DestPath, replacementEnvs, true)
+		if err != nil {
+			return err
+		}
+		files, err := a.addGitSource(gitSrc, dest, config.WorkingDir, uid, gid, checksum)
+		if err != nil {
+			return err
+		}
+		a.snapshotFiles = append(a.snapshotFiles, files...)
 	}
 
 	var unresolvedSrcs []string
-	// If any of the sources are local tar archives:
-	// 	1. Unpack them to the specified destination
-	// If any of the sources is a remote file URL:
-	//	1. Download and copy it to the specified dest
-	// Else, add to the list of unresolved sources
-	for _, src := range srcs {
-		fullPath := filepath.Join(a.fileContext.Root, src)
-		if util.IsSrcRemoteFileURL(src) {
-			urlDest, err := util.URLDestinationFilepath(src, dest, config.WorkingDir, replacementEnvs)
-			if err != nil {
-				return err
+	if len(pathSrcs) > 0 {
+		sd := a.cmd.SourcesAndDest
+		sd.SourcePaths = pathSrcs
+		srcs, dest, err := util.ResolveEnvAndWildcards(sd, a.fileContext, replacementEnvs)
+		if err != nil {
+			return err
+		}
+
+		// If any of the sources are local tar archives:
+		// 	1. Unpack them to the specified destination
+		// If any of the sources is a remote file URL:
+		//	1. Download and copy it to the specified dest
+		// Else, add to the list of unresolved sources
+		for _, src := range srcs {
+			fullPath := filepath.Join(a.fileContext.Root, src)
+			if util.IsSrcRemoteFileURL(src) {
+				files, err := a.addRemoteFile(src, dest, config.WorkingDir, replacementEnvs, uid, gid, chmod, checksum)
+				if err != nil {
+					return err
+				}
+				a.snapshotFiles = append(a.snapshotFiles, files...)
+			} else if a.unpackLocal() && util.IsFileLocalTarArchive(fullPath) {
+				tarDest, err := util.DestinationFilepath("", dest, config.WorkingDir)
+				if err != nil {
+					return fmt.Errorf("determining dest for tar: %w", err)
+				}
+				logrus.Infof("Unpacking local tar archive %s to %s", src, tarDest)
+				extractedFiles, err := util.UnpackLocalTarArchive(fullPath, tarDest)
+				if err != nil {
+					return fmt.Errorf("unpacking local tar: %w", err)
+				}
+				logrus.Debugf("Added %v from local tar archive %s", extractedFiles, src)
+				a.snapshotFiles = append(a.snapshotFiles, extractedFiles...)
+			} else {
+				unresolvedSrcs = append(unresolvedSrcs, src)
 			}
-			logrus.Infof("Adding remote URL %s to %s", src, urlDest)
-			if err := util.DownloadFileToDest(src, urlDest, uid, gid, chmod); err != nil {
-				return fmt.Errorf("downloading remote source file: %w", err)
-			}
-			a.snapshotFiles = append(a.snapshotFiles, urlDest)
-		} else if util.IsFileLocalTarArchive(fullPath) {
-			tarDest, err := util.DestinationFilepath("", dest, config.WorkingDir)
-			if err != nil {
-				return fmt.Errorf("determining dest for tar: %w", err)
-			}
-			logrus.Infof("Unpacking local tar archive %s to %s", src, tarDest)
-			extractedFiles, err := util.UnpackLocalTarArchive(fullPath, tarDest)
-			if err != nil {
-				return fmt.Errorf("unpacking local tar: %w", err)
-			}
-			logrus.Debugf("Added %v from local tar archive %s", extractedFiles, src)
-			a.snapshotFiles = append(a.snapshotFiles, extractedFiles...)
-		} else {
-			unresolvedSrcs = append(unresolvedSrcs, src)
 		}
 	}
-	// With the remaining "normal" sources, create and execute a standard copy command
-	if len(unresolvedSrcs) == 0 {
+	// With the remaining "normal" sources and any heredocs, create and execute a standard copy command
+	if len(unresolvedSrcs) == 0 && len(a.cmd.SourceContents) == 0 {
 		return nil
 	}
 
 	copyCmd := CopyCommand{
 		cmd: &instructions.CopyCommand{
-			SourcesAndDest: instructions.SourcesAndDest{SourcePaths: unresolvedSrcs, DestPath: dest},
-			Chown:          a.cmd.Chown,
-			Chmod:          a.cmd.Chmod,
+			SourcesAndDest: instructions.SourcesAndDest{
+				SourcePaths:    unresolvedSrcs,
+				SourceContents: a.cmd.SourceContents,
+				DestPath:       a.cmd.DestPath,
+			},
+			Chown:           a.cmd.Chown,
+			Chmod:           a.cmd.Chmod,
+			Link:            a.cmd.Link,
+			ExcludePatterns: a.cmd.ExcludePatterns,
 		},
 		fileContext: a.fileContext,
 	}
@@ -119,6 +164,81 @@ func (a *AddCommand) ExecuteCommand(config *v1.Config, buildArgs *dockerfile.Bui
 	}
 	a.snapshotFiles = append(a.snapshotFiles, copyCmd.snapshotFiles...)
 	return nil
+}
+
+// unpackLocal reports whether local tar archives are unpacked, which is the
+// default unless --unpack=false is given.
+func (a *AddCommand) unpackLocal() bool {
+	return a.cmd.Unpack == nil || *a.cmd.Unpack
+}
+
+// addRemoteFile downloads src, verifies it against checksum if one is set and,
+// with --unpack=true, unpacks it when it is a tar archive.
+func (a *AddCommand) addRemoteFile(src, dest, workingDir string, envs []string, uid, gid int64, chmod fs.FileMode, checksum string) ([]string, error) {
+	if a.cmd.Unpack != nil && *a.cmd.Unpack {
+		tmp, err := os.MkdirTemp(kConfig.KanikoDir, "add-")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(tmp)
+		archive := filepath.Join(tmp, "archive")
+		logrus.Infof("Downloading remote URL %s to unpack it", src)
+		if err := util.DownloadFileToDestWithChecksum(src, archive, 0, 0, 0o600, checksum); err != nil {
+			return nil, fmt.Errorf("downloading remote source file: %w", err)
+		}
+		if util.IsFileLocalTarArchive(archive) {
+			tarDest, err := util.DestinationFilepath("", dest, workingDir)
+			if err != nil {
+				return nil, fmt.Errorf("determining dest for tar: %w", err)
+			}
+			logrus.Infof("Unpacking remote tar archive %s to %s", src, tarDest)
+			return util.UnpackLocalTarArchive(archive, tarDest)
+		}
+		logrus.Warnf("ADD --unpack: %s is not a tar archive, adding it as a file", src)
+	}
+
+	urlDest, err := util.URLDestinationFilepath(src, dest, workingDir, envs)
+	if err != nil {
+		return nil, err
+	}
+	logrus.Infof("Adding remote URL %s to %s", src, urlDest)
+	if err := util.DownloadFileToDestWithChecksum(src, urlDest, uid, gid, chmod, checksum); err != nil {
+		return nil, fmt.Errorf("downloading remote source file: %w", err)
+	}
+	return []string{urlDest}, nil
+}
+
+// addGitSource clones a git source and copies its files into dest, which is
+// always treated as a directory, as BuildKit does.
+func (a *AddCommand) addGitSource(src *util.GitSource, dest, workingDir string, uid, gid int64, checksum string) ([]string, error) {
+	tmp, err := os.MkdirTemp(kConfig.KanikoDir, "git-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+
+	keepGitDir := a.cmd.KeepGitDir != nil && *a.cmd.KeepGitDir
+	commit, contentDir, err := fetchGitSource(src, filepath.Join(tmp, "repo"), keepGitDir)
+	if err != nil {
+		return nil, fmt.Errorf("adding git source: %w", err)
+	}
+	if checksum != "" && !strings.HasPrefix(commit, strings.TrimPrefix(checksum, "sha1:")) {
+		return nil, fmt.Errorf("checksum mismatch for %s: checked out commit %s, expected %s", src.Remote, commit, checksum)
+	}
+
+	destDir := dest
+	if !filepath.IsAbs(destDir) {
+		destDir = filepath.Join(copyCwd(workingDir), destDir)
+	}
+	logrus.Infof("Adding git source %s at commit %s to %s", src.Remote, commit, destDir)
+	if err := util.MkdirAllWithPermissions(destDir, 0o755, max(uid, 0), max(gid, 0)); err != nil {
+		return nil, err
+	}
+	files, err := util.CopyDir(contentDir+"/", destDir, util.FileContext{}, uid, gid, 0, true)
+	if err != nil {
+		return nil, fmt.Errorf("copying git source: %w", err)
+	}
+	return append([]string{destDir}, files...), nil
 }
 
 // FilesToSnapshot should return an empty array if still nil; no files were changed
@@ -134,12 +254,27 @@ func (a *AddCommand) String() string {
 func (a *AddCommand) FilesUsedFromContext(config *v1.Config, buildArgs *dockerfile.BuildArgs) ([]string, error) {
 	replacementEnvs := buildArgs.ReplacementEnvs(config.Env)
 
-	srcs, _, err := util.ResolveEnvAndWildcards(a.cmd.SourcesAndDest, a.fileContext, replacementEnvs)
+	sd := a.cmd.SourcesAndDest
+	sd.SourcePaths = nil
+	for _, raw := range a.cmd.SourcePaths {
+		src, err := util.ResolveEnvironmentReplacement(raw, replacementEnvs, false)
+		if err != nil {
+			return nil, err
+		}
+		if !util.IsGitSource(src) {
+			sd.SourcePaths = append(sd.SourcePaths, raw)
+		}
+	}
+	files := []string{}
+	if len(sd.SourcePaths) == 0 {
+		return files, nil
+	}
+
+	srcs, _, err := util.ResolveEnvAndWildcards(sd, a.fileContext, replacementEnvs)
 	if err != nil {
 		return nil, err
 	}
 
-	files := []string{}
 	for _, src := range srcs {
 		if util.IsSrcRemoteFileURL(src) {
 			continue
@@ -155,6 +290,10 @@ func (a *AddCommand) FilesUsedFromContext(config *v1.Config, buildArgs *dockerfi
 	return files, nil
 }
 
+func (a *AddCommand) ExtraCacheKeys(replacementEnvs []string) ([]string, error) {
+	return copyExtraCacheKeys(a.cmd.SourcesAndDest, replacementEnvs)
+}
+
 func (a *AddCommand) MetadataOnly() bool {
 	return false
 }
@@ -162,3 +301,6 @@ func (a *AddCommand) MetadataOnly() bool {
 func (a *AddCommand) RequiresUnpackedFS() bool {
 	return true
 }
+
+// for testing
+var fetchGitSource = util.FetchGitSource
