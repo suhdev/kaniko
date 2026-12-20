@@ -94,6 +94,14 @@ type KanikoOptions struct {
 	// AllowUnsupportedFeatures downgrades errors about Dockerfile features
 	// kaniko does not implement to warnings.
 	AllowUnsupportedFeatures bool
+	// Secrets are the secrets that RUN --mount=type=secret can use (--secret).
+	Secrets multiArg
+	// SSH are the SSH agents and keys that RUN --mount=type=ssh can use (--ssh).
+	SSH multiArg
+	// MountCacheDir holds the directories of RUN --mount=type=cache.
+	MountCacheDir string
+	// MountCacheMaxSize caps the size of MountCacheDir, such as "10GB".
+	MountCacheMaxSize string
 }
 
 type KanikoGitOptions struct {

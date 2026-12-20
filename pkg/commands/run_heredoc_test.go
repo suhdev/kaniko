@@ -29,6 +29,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/suhdev/kaniko/pkg/dockerfile"
+	"github.com/suhdev/kaniko/pkg/util"
 )
 
 func parseRun(t *testing.T, df string) *instructions.RunCommand {
@@ -233,7 +234,7 @@ func TestRunCommandRunsHeredoc(t *testing.T) {
 	out := filepath.Join(dir, "result")
 	run := parseRun(t, "RUN <<EOF\n#!/bin/sh\necho \"$MSG\" > "+out+"\nEOF\n")
 	cfg := &v1.Config{Env: []string{"MSG=from heredoc", "PATH=/usr/bin:/bin"}}
-	if err := runCommandInExec(cfg, dockerfile.NewBuildArgs(nil), run); err != nil {
+	if err := runCommandInExec(cfg, dockerfile.NewBuildArgs(nil), run, util.FileContext{}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(out)

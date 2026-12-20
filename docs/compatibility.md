@@ -23,8 +23,11 @@ but it can differ from a BuildKit build (for example it is larger).
 | `RUN --network=none` | Supported; needs `CAP_SYS_ADMIN` to create a network namespace, otherwise an error (a warning with `--allow-unsupported-features`). Without `CAP_NET_ADMIN` the loopback interface stays down | `run-network` |
 | `RUN --security=sandbox` | Supported | `run-network` |
 | `RUN --security=insecure` | Error: kaniko has no entitlements to grant | |
-| `RUN --mount=type=cache` | Warning: the command runs without the cache and its files stay in the layer | |
-| `RUN --mount=type=secret\|ssh\|bind\|tmpfs` | Error (planned) | |
+| `RUN --mount=type=secret` with `--secret` | Supported, with `id`, `target`, `env`, `required`, `mode`, `uid` and `gid`. See [RUN --mount](run-mount.md) | `run-mount-secret` |
+| `RUN --mount=type=ssh` with `--ssh` | Supported: forwards an agent socket or serves key files | |
+| `RUN --mount=type=cache` | Supported, with `id`, `sharing`, `from`, `source`, `mode`, `uid` and `gid`. Caches persist in `--mount-cache-dir` | `run-mount-cache` |
+| `RUN --mount=type=bind` | Supported, from the build context, a stage or an image, read-only or `rw` with changes discarded | `run-mount-bind` |
+| `RUN --mount=type=tmpfs` | Supported; `size=` is only enforced when kaniko has `CAP_SYS_ADMIN` | `run-mount-tmpfs` |
 | `RUN --device` | Error | |
 | `COPY`/`ADD` with `--chmod` (octal) and `--chown` | Supported | `copy-chmod-chown` |
 | `COPY`/`ADD <<EOF` heredocs, with `--chmod`/`--chown` and variable expansion | Supported | `copy-heredoc` |
@@ -45,6 +48,10 @@ but it can differ from a BuildKit build (for example it is larger).
   creates for the destination that mode. kaniko creates it with `0755`.
 - BuildKit leaves empty `/proc` and `/sys` mount points behind after a `RUN`
   in images that did not have them. kaniko does not create them.
+- Without `CAP_SYS_ADMIN`, kaniko copies or moves `RUN --mount` sources into
+  place instead of mounting them, so read-only bind mounts can be written to
+  (the changes are discarded) and caches are not shared by concurrent builds.
+  See [RUN --mount](run-mount.md#running-without-privileges).
 - `COPY --link` is a cache optimisation in kaniko: the image is still built
   layer by layer, so a changed base image does not skip the rest of the build.
 
@@ -71,7 +78,8 @@ context. See `run.sh` for the optional files a case can hold.
 
 ### Latest results
 
-Generated with `hack/conformance/run.sh` (Docker 29.9, buildx 0.39) on 2026-12-19.
+Generated with `hack/conformance/run.sh` (Docker 29.9, buildx 0.39) on 2026-12-19; the
+`run-mount-*` cases on 2026-12-20, both with and without `CAP_SYS_ADMIN`.
 
 | Case | Features | Result |
 | --- | --- | --- |
@@ -86,4 +94,8 @@ Generated with `hack/conformance/run.sh` (Docker 29.9, buildx 0.39) on 2026-12-1
 | `instructions` | ENV<br>ARG<br>LABEL<br>WORKDIR<br>USER<br>EXPOSE<br>VOLUME<br>CMD<br>ENTRYPOINT<br>SHELL<br>HEALTHCHECK<br>STOPSIGNAL<br>ONBUILD<br>RUN exec form | ✅ match |
 | `multistage` | multi-stage builds<br>COPY --from stage<br>COPY --from image | ✅ match |
 | `run-heredoc` | RUN heredoc<br>RUN heredoc with shebang<br>RUN heredoc fed to a command<br>RUN several heredocs<br>RUN <<- tab stripping | ✅ match |
+| `run-mount-bind` | RUN --mount=type=bind (context, from=stage, from=image, rw)<br>.dockerignore applies | ✅ match |
+| `run-mount-cache` | RUN --mount=type=cache (id=, sharing=, uid=, mode=)<br>cache contents stay out of the image | ✅ match |
+| `run-mount-secret` | RUN --mount=type=secret (file, env=, target=, mode=, uid=)<br>--secret | ✅ match |
+| `run-mount-tmpfs` | RUN --mount=type=tmpfs (size=)<br>files written there stay out of the image | ✅ match |
 | `run-network` | RUN --network=none<br>RUN --security=sandbox | ✅ match |

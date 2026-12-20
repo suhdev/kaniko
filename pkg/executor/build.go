@@ -44,6 +44,7 @@ import (
 	"github.com/suhdev/kaniko/pkg/dockerfile"
 	image_util "github.com/suhdev/kaniko/pkg/image"
 	"github.com/suhdev/kaniko/pkg/image/remote"
+	"github.com/suhdev/kaniko/pkg/runmount"
 	"github.com/suhdev/kaniko/pkg/snapshot"
 	"github.com/suhdev/kaniko/pkg/timing"
 	"github.com/suhdev/kaniko/pkg/util"
@@ -704,6 +705,31 @@ func CalculateDependencies(stages []config.KanikoStage, opts *config.KanikoOptio
 					}
 					depGraph[i] = append(depGraph[i], resolved...)
 				}
+			case *instructions.RunCommand:
+				// Bind and cache mounts read files from earlier stages, which
+				// have to be saved like those of COPY --from.
+				mounts, err := dockerfile.RunMounts(cmd, ba.ReplacementEnvs(cfg.Config.Env))
+				if err != nil {
+					return nil, err
+				}
+				for _, m := range mounts {
+					if m.From == "" || (m.Type != instructions.MountTypeBind && m.Type != instructions.MountTypeCache) {
+						continue
+					}
+					from := m.From
+					if idx, ok := stageNameToIdx[strings.ToLower(from)]; ok {
+						from = idx
+					}
+					i, err := strconv.Atoi(from)
+					if err != nil {
+						continue
+					}
+					src := m.Source
+					if src == "" {
+						src = "/"
+					}
+					depGraph[i] = append(depGraph[i], src)
+				}
 			case *instructions.EnvCommand:
 				if err := util.UpdateConfigEnv(cmd.Env, &cfg.Config, ba.ReplacementEnvs(cfg.Config.Env)); err != nil {
 					return nil, err
@@ -758,6 +784,20 @@ func DoBuild(opts *config.KanikoOptions) (v1.Image, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	mountConfig, err := runmount.NewConfig(opts)
+	if err != nil {
+		return nil, err
+	}
+	mountConfig.Stages = stageNameToIdx
+	commands.RunMountConfig = mountConfig
+	// The caches of RUN --mount=type=cache are kept out of every snapshot.
+	util.AddToDefaultIgnoreList(util.IgnoreListEntry{Path: runmount.IgnoreRoot(mountConfig.CacheDir), PrefixMatchOnly: false})
+	defer func() {
+		if err := runmount.PruneCache(mountConfig.CacheDir, mountConfig.CacheMaxSize); err != nil {
+			logrus.Warnf("Pruning RUN --mount caches: %v", err)
+		}
+	}()
 	logrus.Infof("Built cross stage deps: %v", crossStageDependencies)
 
 	var args *dockerfile.BuildArgs
@@ -941,37 +981,48 @@ func fetchExtraStages(stages []config.KanikoStage, opts *config.KanikoOptions) e
 	defer timing.DefaultRun.Stop(t)
 
 	var names []string
+	fetched := map[string]bool{}
 
 	for stageIndex, s := range stages {
 		for _, cmd := range s.Commands {
-			c, ok := cmd.(*instructions.CopyCommand)
-			if !ok || c.From == "" {
-				continue
+			var froms []string
+			switch c := cmd.(type) {
+			case *instructions.CopyCommand:
+				if c.From != "" {
+					froms = append(froms, c.From)
+				}
+			case *instructions.RunCommand:
+				froms = dockerfile.RunMountsFrom(c)
 			}
+			for _, from := range froms {
+				// FROMs at this point are guaranteed to be either an integer referring to a previous stage,
+				// the name of a previous stage, or a name of a remote image.
 
-			// FROMs at this point are guaranteed to be either an integer referring to a previous stage,
-			// the name of a previous stage, or a name of a remote image.
+				// If it is an integer stage index, validate that it is actually a previous index
+				if fromIndex, err := strconv.Atoi(from); err == nil && stageIndex > fromIndex && fromIndex >= 0 {
+					continue
+				}
+				// Check if the name is the alias of a previous stage
+				if fromPreviousStage(from, names) {
+					continue
+				}
+				if fetched[from] {
+					continue
+				}
+				fetched[from] = true
 
-			// If it is an integer stage index, validate that it is actually a previous index
-			if fromIndex, err := strconv.Atoi(c.From); err == nil && stageIndex > fromIndex && fromIndex >= 0 {
-				continue
-			}
-			// Check if the name is the alias of a previous stage
-			if fromPreviousStage(c, names) {
-				continue
-			}
-
-			// This must be an image name, fetch it.
-			logrus.Debugf("Found extra base image stage %s", c.From)
-			sourceImage, err := remote.RetrieveRemoteImage(c.From, opts.RegistryOptions, opts.CustomPlatform)
-			if err != nil {
-				return err
-			}
-			if err := saveStageAsTarball(c.From, sourceImage); err != nil {
-				return err
-			}
-			if err := extractImageToDependencyDir(c.From, sourceImage); err != nil {
-				return err
+				// This must be an image name, fetch it.
+				logrus.Debugf("Found extra base image stage %s", from)
+				sourceImage, err := remote.RetrieveRemoteImage(from, opts.RegistryOptions, opts.CustomPlatform)
+				if err != nil {
+					return err
+				}
+				if err := saveStageAsTarball(from, sourceImage); err != nil {
+					return err
+				}
+				if err := extractImageToDependencyDir(from, sourceImage); err != nil {
+					return err
+				}
 			}
 		}
 		// Store the name of the current stage in the list with names, if applicable.
@@ -982,9 +1033,9 @@ func fetchExtraStages(stages []config.KanikoStage, opts *config.KanikoOptions) e
 	return nil
 }
 
-func fromPreviousStage(copyCommand *instructions.CopyCommand, previousStageNames []string) bool {
+func fromPreviousStage(from string, previousStageNames []string) bool {
 	for _, previousStageName := range previousStageNames {
-		if previousStageName == copyCommand.From {
+		if strings.EqualFold(previousStageName, from) {
 			return true
 		}
 	}

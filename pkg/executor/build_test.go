@@ -281,6 +281,22 @@ COPY --from=stage2 /bar /bat
 			},
 		},
 		{
+			name: "run mount deps",
+			args: args{
+				dockerfile: `
+FROM debian as builder
+FROM alpine
+ARG dir=out
+RUN --mount=type=bind,from=builder,source=/$dir,target=/in ls /in
+RUN --mount=type=cache,from=Builder,target=/c ls
+RUN --mount=type=bind,source=ctx,target=/ctx ls
+`,
+			},
+			want: map[int][]string{
+				0: {"/out", "/"},
+			},
+		},
+		{
 			name: "double deps",
 			args: args{
 				dockerfile: `
