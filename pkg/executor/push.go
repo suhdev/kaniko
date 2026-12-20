@@ -18,6 +18,7 @@ package executor
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,6 +43,7 @@ import (
 	"github.com/suhdev/kaniko/pkg/config"
 	"github.com/suhdev/kaniko/pkg/constants"
 	"github.com/suhdev/kaniko/pkg/creds"
+	"github.com/suhdev/kaniko/pkg/retry"
 	"github.com/suhdev/kaniko/pkg/timing"
 	"github.com/suhdev/kaniko/pkg/util"
 	"github.com/suhdev/kaniko/pkg/version"
@@ -128,7 +130,7 @@ func CheckPushPermissions(opts *config.KanikoOptions) error {
 		if err != nil {
 			return fmt.Errorf("making transport for registry %q: %w", registryName, err)
 		}
-		tr := newRetry(rt)
+		tr := newRetry(rt, transport.WithRetryBackoff(opts.RetryPolicy().Backoff()))
 		if err := checkRemotePushPermission(destRef, creds.GetKeychain(), tr); err != nil {
 			return fmt.Errorf("checking push permission for %q: %w", destRef, err)
 		}
@@ -307,7 +309,7 @@ func doPush(image pushable, opts *config.KanikoOptions) error {
 		if err != nil {
 			return fmt.Errorf("making transport for registry %q: %w", registryName, err)
 		}
-		tr := newRetry(localRt)
+		tr := newRetry(localRt, transport.WithRetryBackoff(opts.RetryPolicy().Backoff()))
 		rt := &withUserAgent{t: tr}
 
 		logrus.Infof("Pushing image to %s", destRef.String())
@@ -318,7 +320,7 @@ func doPush(image pushable, opts *config.KanikoOptions) error {
 				return err
 			}
 			digest := destRef.Context().Digest(dig.String())
-			if err := remote.Push(destRef, image, remote.WithAuth(pushAuth), remote.WithTransport(rt)); err != nil {
+			if err := remote.Push(destRef, image, append([]remote.Option{remote.WithAuth(pushAuth), remote.WithTransport(rt)}, opts.RetryPolicy().RemoteOptions()...)...); err != nil {
 				if !opts.PushIgnoreImmutableTagErrors {
 					return err
 				}
@@ -337,7 +339,7 @@ func doPush(image pushable, opts *config.KanikoOptions) error {
 			return nil
 		}
 
-		if err := util.Retry(retryFunc, opts.PushRetry, 1000); err != nil {
+		if err := retry.Do(context.Background(), opts.OperationRetryPolicy(opts.PushRetry), "pushing "+destRef.String(), retryFunc); err != nil {
 			return fmt.Errorf("failed to push to destination %s: %w", destRef, err)
 		}
 	}

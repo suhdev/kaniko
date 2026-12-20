@@ -27,6 +27,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"github.com/suhdev/kaniko/pkg/config"
+	"github.com/suhdev/kaniko/pkg/retry"
 )
 
 type CertPool interface {
@@ -104,8 +105,12 @@ func MakeTransport(opts config.RegistryOptions, registryName string) (http.Round
 		if err != nil {
 			return nil, fmt.Errorf("failed to load client certificate/key '%s' for %s: %w", clientCertificatePath, registryName, err)
 		}
+		if tr.(*http.Transport).TLSClientConfig == nil {
+			tr.(*http.Transport).TLSClientConfig = &tls.Config{}
+		}
 		tr.(*http.Transport).TLSClientConfig.Certificates = []tls.Certificate{cert}
 	}
 
-	return tr, nil
+	// Retry transient statuses (429, 5xx) here, honoring Retry-After.
+	return retry.NewTransport(tr, opts.RetryPolicy()), nil
 }

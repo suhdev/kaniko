@@ -19,15 +19,10 @@ package util
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"io"
-	"math"
 	"os"
 	"strconv"
 	"syscall"
-	"time"
-
-	"github.com/sirupsen/logrus"
 )
 
 // CacheHasher returns a function that hashes a file's mode, owner, content
@@ -85,39 +80,4 @@ func GetInputFrom(r io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	return output, nil
-}
-
-type retryFunc func() error
-
-// Retry retries an operation
-func Retry(operation retryFunc, retryCount int, initialDelayMilliseconds int) error {
-	err := operation()
-	for i := 0; err != nil && i < retryCount; i++ {
-		sleepDuration := time.Millisecond * time.Duration(int(math.Pow(2, float64(i)))*initialDelayMilliseconds)
-		logrus.Warnf("Retrying operation after %s due to %v", sleepDuration, err)
-		time.Sleep(sleepDuration)
-		err = operation()
-	}
-
-	return err
-}
-
-// Retry retries an operation with a return value
-func RetryWithResult[T any](operation func() (T, error), retryCount int, initialDelayMilliseconds int) (result T, err error) {
-	result, err = operation()
-	if err == nil {
-		return result, nil
-	}
-	for i := 0; i < retryCount; i++ {
-		sleepDuration := time.Millisecond * time.Duration(int(math.Pow(2, float64(i)))*initialDelayMilliseconds)
-		logrus.Warnf("Retrying operation after %s due to %v", sleepDuration, err)
-		time.Sleep(sleepDuration)
-
-		result, err = operation()
-		if err == nil {
-			return result, nil
-		}
-	}
-
-	return result, fmt.Errorf("unable to complete operation after %d attempts, last error: %w", retryCount, err)
 }

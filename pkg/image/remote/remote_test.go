@@ -81,7 +81,7 @@ func (m *mockImage) Size() (int64, error) {
 	return 0, nil
 }
 
-func Test_remapRepository(t *testing.T) {
+func Test_pullSources_registryMap(t *testing.T) {
 	tests := []struct {
 		name                string
 		repository          string
@@ -157,17 +157,22 @@ func Test_remapRepository(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repo, err := name.NewRepository(tt.repository)
+			ref, err := name.ParseReference(tt.repository)
 			if err != nil {
 				t.Fatal(err)
 			}
-			repo2, err := remapRepository(repo, tt.newRegistry, tt.newRepositoryPrefix, false)
+			opts := config.RegistryOptions{RegistryMaps: map[string][]string{
+				ref.Context().RegistryStr(): {tt.newRegistry + "/" + tt.newRepositoryPrefix},
+			}}
+			sources, err := pullSources(ref, opts)
 			if err != nil {
 				t.Fatal(err)
 			}
-
-			if repo2.Name() != tt.expectedRepository {
-				t.Errorf("%s should have been normalized to %s, got %s", repo.Name(), tt.expectedRepository, repo2.Name())
+			if len(sources) != 2 || !sources[0].mirror || sources[1].mirror {
+				t.Fatalf("expected a mirror and the original registry, got %+v", sources)
+			}
+			if got := sources[0].ref.Context().Name(); got != tt.expectedRepository {
+				t.Errorf("%s should have been mapped to %s, got %s", ref, tt.expectedRepository, got)
 			}
 		})
 	}
@@ -255,58 +260,5 @@ func Test_NoRetryRetrieveRemoteImageFails(t *testing.T) {
 
 	if _, err := RetrieveRemoteImage(image, opts, ""); err == nil {
 		t.Fatal("Expected call to fail because there is no retry")
-	}
-}
-
-func Test_ParseRegistryMapping(t *testing.T) {
-	tests := []struct {
-		name                     string
-		registryMapping          string
-		expectedRegistry         string
-		expectedRepositoryPrefix string
-	}{
-		{
-			name:                     "Test case 1",
-			registryMapping:          "registry.example.com/subdir",
-			expectedRegistry:         "registry.example.com",
-			expectedRepositoryPrefix: "subdir/",
-		},
-		{
-			name:                     "Test case 2",
-			registryMapping:          "registry.example.com/subdir/",
-			expectedRegistry:         "registry.example.com",
-			expectedRepositoryPrefix: "subdir/",
-		},
-		{
-			name:                     "Test case 3",
-			registryMapping:          "registry.example.com/subdir1/subdir2",
-			expectedRegistry:         "registry.example.com",
-			expectedRepositoryPrefix: "subdir1/subdir2/",
-		},
-		{
-			name:                     "Test case 4",
-			registryMapping:          "registry.example.com",
-			expectedRegistry:         "registry.example.com",
-			expectedRepositoryPrefix: "",
-		},
-		{
-			name:                     "Test case 5",
-			registryMapping:          "registry.example.com/",
-			expectedRegistry:         "registry.example.com",
-			expectedRepositoryPrefix: "",
-		},
-		// Add more test cases here
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			registry, repositoryPrefix := parseRegistryMapping(tt.registryMapping)
-			if registry != tt.expectedRegistry {
-				t.Errorf("Expected registry: %s, but got: %s", tt.expectedRegistry, registry)
-			}
-			if repositoryPrefix != tt.expectedRepositoryPrefix {
-				t.Errorf("Expected repoPrefix: %s, but got: %s", tt.expectedRepositoryPrefix, repositoryPrefix)
-			}
-		})
 	}
 }

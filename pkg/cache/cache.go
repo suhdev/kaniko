@@ -72,7 +72,8 @@ func (rc *RegistryCache) RetrieveLayer(ck string) (v1.Image, error) {
 		return nil, fmt.Errorf("making transport for registry %q: %w", registryName, err)
 	}
 
-	img, err := remote.Image(cacheRef, remote.WithTransport(tr), remote.WithAuthFromKeychain(creds.GetKeychain()))
+	ropts := append([]remote.Option{remote.WithTransport(tr), remote.WithAuthFromKeychain(creds.GetKeychain())}, rc.Opts.RetryPolicy().RemoteOptions()...)
+	img, err := remote.Image(cacheRef, ropts...)
 	if err != nil {
 		return nil, err
 	}

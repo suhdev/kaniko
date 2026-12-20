@@ -218,6 +218,10 @@ Right now, kaniko supports these storage solutions:
 - Local Tar
 - Standard Input
 - Git Repository
+- OCI image or artifact in a registry
+
+See [docs/build-contexts.md](docs/build-contexts.md) for git, S3-compatible
+and `oci://` options.
 
 _Note about Local Directory: this option refers to a directory within the kaniko
 container. If you wish to use this option, you will need to mount in your build
@@ -259,7 +263,8 @@ specify the location of your build context:
 | GCS Bucket         | gs://[bucket name]/[path to .tar.gz]                                  | `gs://kaniko-bucket/path/to/context.tar.gz`                                   |
 | S3 Bucket          | s3://[bucket name]/[path to .tar.gz]                                  | `s3://kaniko-bucket/path/to/context.tar.gz`                                   |
 | Azure Blob Storage | https://[account].[azureblobhostsuffix]/[container]/[path to .tar.gz] | `https://myaccount.blob.core.windows.net/container/path/to/context.tar.gz`    |
-| Git Repository     | git://[repository url][#reference][#commit-id]                        | `git://github.com/acme/myproject.git#refs/heads/mybranch#<desired-commit-id>` |
+| Git Repository     | git://[repository url][#reference][#commit-id][:subdir]               | `git://github.com/acme/myproject.git#refs/heads/mybranch#<desired-commit-id>` |
+| Registry           | oci://[image or artifact reference]                                   | `oci://ghcr.io/acme/myproject-context:1.0`                                    |
 
 If you don't specify a prefix, kaniko will assume a local directory. For
 example, to use a GCS bucket called `kaniko-bucket`, you would pass in
@@ -284,6 +289,10 @@ environment variable `GIT_TOKEN`.
 
 You can also pass `GIT_USERNAME` and `GIT_PASSWORD` (password being the token)
 if you want to be explicit about the username.
+
+Shallow clones (`--git depth=1`), a context subdirectory (`#ref:subdir`),
+token files, SSH keys and submodules of private repositories are described in
+[docs/build-contexts.md](docs/build-contexts.md#git).
 
 ### Using Standard Input
 
@@ -560,6 +569,14 @@ kaniko uses Docker credential helpers to push images to a registry.
 kaniko comes with support for GCR, Docker `config.json` and Amazon ECR, but
 configuring another credential helper should allow pushing to a different
 registry.
+
+For any registry that takes a username and password or token,
+`executor login` writes the Docker `config.json` for you (see
+[docs/registries.md](docs/registries.md#credentials-executor-login)):
+
+```shell
+echo "$TOKEN" | /kaniko/executor login -u USER --password-stdin registry.example.com
+```
 
 #### Pushing to Docker Hub
 
@@ -1316,8 +1333,10 @@ Force building outside of a container
 
 #### Flag `--git`
 
-Branch to clone if build context is a git repository (default
-branch=,single-branch=false,recurse-submodules=false,insecure-skip-tls=false)
+Options for a `git://` build context, as `key=value`; set the flag repeatedly.
+Keys: `branch`, `single-branch`, `recurse-submodules`, `insecure-skip-tls`,
+`depth` (shallow clone), `ssh-key`, `known-hosts` and `token-file`. See
+[docs/build-contexts.md](docs/build-contexts.md#git).
 
 #### Flag `--image-name-with-digest-file`
 
@@ -1423,7 +1442,24 @@ Defaults to `false`.
 #### Flag `--push-retry`
 
 Set this flag to the number of retries that should happen for the push of an
-image to a remote destination. Defaults to `0`.
+image to a remote destination. Defaults to `0`. Each registry request is
+already retried on transient errors (see `--registry-retry`); this retries the
+whole push, with the same backoff.
+
+#### Flag `--registry-retry`
+
+Number of retries for each registry request that fails with a transient error
+(HTTP 408, 429, 5xx or a network error), honoring `Retry-After`. Defaults to
+`3`; `0` disables it. `--retry-initial-delay` (default `1s`) and
+`--retry-max-delay` (default `30s`) shape the exponential backoff, with
+jitter, of every kaniko retry. See [docs/registries.md](docs/registries.md).
+
+#### Flag `--registries-config`
+
+Path of a `registries.conf` file (the `[[registry]]` part of the
+containers-registries.conf v2 format) with per-registry mirrors, repository
+path prefixes, location rewrites, insecure and blocked registries. Defaults to
+`$KANIKO_REGISTRIES_CONFIG`. See [docs/registries.md](docs/registries.md).
 
 #### Flag `--registry-certificate`
 
@@ -1468,6 +1504,8 @@ are:
   will try `docker-io.mirrors.corp.net` then `mirror.gcr.io` for
   `index.docker.io` and `127.0.0.1` for `gcr.io`
 - `docker.io=harbor.provate.io/theproject`
+- `docker.io/bitnami=harbor.example.com/bitnami-proxy` (a repository prefix:
+  `bitnami/redis` is pulled as `harbor.example.com/bitnami-proxy/redis`)
 
 #### Flag `--registry-mirror`
 
@@ -1499,6 +1537,13 @@ restrictions.
 
 If [registry-mirror](#flag---registry-mirror) is not set or is empty, this flag
 is ignored.
+
+#### Flag `--s3-endpoint`, `--s3-region`, `--s3-force-path-style`
+
+Endpoint, region and path-style addressing for `s3://` build contexts in
+S3-compatible stores such as MinIO, Ceph or Cloudflare R2. They default to
+`$S3_ENDPOINT`, the AWS SDK region and `$S3_FORCE_PATH_STYLE`. See
+[docs/build-contexts.md](docs/build-contexts.md#s3-and-s3-compatible-stores).
 
 #### Flag `--reproducible`
 

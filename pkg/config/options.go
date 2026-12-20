@@ -19,9 +19,13 @@ package config
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/suhdev/kaniko/pkg/registries"
+	"github.com/suhdev/kaniko/pkg/retry"
 )
 
 // CacheOptions are base image cache options that are set by command line arguments
@@ -46,6 +50,29 @@ type RegistryOptions struct {
 	PushIgnoreImmutableTagErrors bool
 	PushRetry                    int
 	ImageDownloadRetry           int
+	// RegistryRetry is the number of retries for each registry request
+	// answered with a transient status (408, 429, 5xx) or failed by a
+	// network error.
+	RegistryRetry int
+	// RetryInitialDelay and RetryMaxDelay shape the backoff of every retry.
+	RetryInitialDelay time.Duration
+	RetryMaxDelay     time.Duration
+	// RegistriesConfig is the path of a registries.conf file with
+	// per-registry mirrors, path rewrites, insecure and blocked settings;
+	// Registries is its parsed content.
+	RegistriesConfig string
+	Registries       *registries.Config
+}
+
+// RetryPolicy returns the backoff policy for registry requests.
+func (o *RegistryOptions) RetryPolicy() retry.Policy {
+	return retry.Policy{Retries: o.RegistryRetry, InitialDelay: o.RetryInitialDelay, MaxDelay: o.RetryMaxDelay}
+}
+
+// OperationRetryPolicy returns the policy for retrying a whole operation
+// (a push, an image download) n times, using the shared backoff settings.
+func (o *RegistryOptions) OperationRetryPolicy(n int) retry.Policy {
+	return o.RetryPolicy().WithRetries(n)
 }
 
 // KanikoOptions are options that are set by command line arguments
@@ -56,6 +83,7 @@ type KanikoOptions struct {
 	BuildArgs                multiArg
 	Labels                   multiArg
 	Git                      KanikoGitOptions
+	S3                       S3Options
 	IgnorePaths              multiArg
 	DockerfilePath           string
 	SrcContext               string
@@ -134,6 +162,10 @@ type KanikoGitOptions struct {
 	SingleBranch      bool
 	RecurseSubmodules bool
 	InsecureSkipTLS   bool
+	Depth             int
+	SSHKey            string
+	KnownHosts        string
+	TokenFile         string
 }
 
 var ErrInvalidGitFlag = errors.New("invalid git flag, must be in the key=value format")
@@ -143,7 +175,7 @@ func (k *KanikoGitOptions) Type() string {
 }
 
 func (k *KanikoGitOptions) String() string {
-	return fmt.Sprintf("branch=%s,single-branch=%t,recurse-submodules=%t", k.Branch, k.SingleBranch, k.RecurseSubmodules)
+	return fmt.Sprintf("branch=%s,single-branch=%t,recurse-submodules=%t,depth=%d", k.Branch, k.SingleBranch, k.RecurseSubmodules, k.Depth)
 }
 
 func (k *KanikoGitOptions) Set(s string) error {
@@ -172,8 +204,29 @@ func (k *KanikoGitOptions) Set(s string) error {
 			return err
 		}
 		k.InsecureSkipTLS = v
+	case "depth":
+		v, err := strconv.Atoi(parts[1])
+		if err != nil || v < 0 {
+			return fmt.Errorf("invalid git depth %q", parts[1])
+		}
+		k.Depth = v
+	case "ssh-key":
+		k.SSHKey = parts[1]
+	case "known-hosts":
+		k.KnownHosts = parts[1]
+	case "token-file":
+		k.TokenFile = parts[1]
+	default:
+		return fmt.Errorf("%w: unknown key %q", ErrInvalidGitFlag, parts[0])
 	}
 	return nil
+}
+
+// S3Options configure s3:// build contexts for S3-compatible stores.
+type S3Options struct {
+	Endpoint       string
+	Region         string
+	ForcePathStyle bool
 }
 
 // Compression is an enumeration of the supported compression algorithms
@@ -212,4 +265,42 @@ type WarmerOptions struct {
 	Force          bool
 	DockerfilePath string
 	BuildArgs      multiArg
+}
+
+// LoadRegistriesConfig reads --registries-config (or $KANIKO_REGISTRIES_CONFIG)
+// and marks its insecure registries and mirrors as insecure for pulls.
+func (o *RegistryOptions) LoadRegistriesConfig() error {
+	path := o.RegistriesConfig
+	if path == "" {
+		path = os.Getenv("KANIKO_REGISTRIES_CONFIG")
+	}
+	if path == "" {
+		return nil
+	}
+	c, err := registries.Load(path)
+	if err != nil {
+		return err
+	}
+	o.RegistriesConfig = path
+	o.Registries = c
+	insecure := func(location string) {
+		host := registries.Host(location)
+		if !o.InsecureRegistries.Contains(host) {
+			o.InsecureRegistries = append(o.InsecureRegistries, host)
+		}
+		if !o.SkipTLSVerifyRegistries.Contains(host) {
+			o.SkipTLSVerifyRegistries = append(o.SkipTLSVerifyRegistries, host)
+		}
+	}
+	for _, r := range c.Registries {
+		if r.Insecure && r.Location != "" {
+			insecure(r.Location)
+		}
+		for _, m := range r.Mirrors {
+			if m.Insecure {
+				insecure(m.Location)
+			}
+		}
+	}
+	return nil
 }
