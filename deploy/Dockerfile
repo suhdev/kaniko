@@ -28,12 +28,17 @@ ENV GOARCH=$TARGETARCH
 ENV GOOS=$TARGETOS
 
 ENV CGO_ENABLED=0
+# The go command finds its GOROOT through /proc/self/exe, which RUN commands
+# don't have when kaniko builds with --root-dir and no CAP_SYS_ADMIN (as when
+# it builds its own images in CI), so name it.
+ENV GOROOT=/usr/local/go
 ENV GOBIN=/usr/local/bin
 # -trimpath and a fixed linker configuration keep the binaries reproducible.
 ENV GOFLAGS="-mod=vendor -trimpath"
 
-# Add .docker config dir
-RUN mkdir -p /kaniko/.docker
+# Add .docker config dir, and /kaniko with world write permission (to allow
+# non root runs) for the final images, which copy /rootfs.
+RUN mkdir -p /kaniko/.docker /rootfs/kaniko && chmod 777 /rootfs/kaniko
 
 COPY . .
 
@@ -80,8 +85,10 @@ LABEL org.opencontainers.image.source="https://github.com/suhdev/kaniko" \
       org.opencontainers.image.description="kaniko builds container images from a Dockerfile inside a container or Kubernetes cluster" \
       org.opencontainers.image.licenses="Apache-2.0"
 
-# Create kaniko directory with world write permission to allow non root run
-RUN --mount=from=busybox,dst=/usr/ ["busybox", "sh", "-c", "mkdir -p /kaniko && chmod 777 /kaniko"]
+# The kaniko directory with world write permission, to allow non root runs.
+# Copied rather than made with a RUN command, so that the image also builds
+# with kaniko itself without CAP_SYS_ADMIN (see .conduit/).
+COPY --from=builder /rootfs/ /
 
 COPY --from=certs /etc/ssl/certs/ca-certificates.crt /kaniko/ssl/certs/
 COPY files/nsswitch.conf /etc/nsswitch.conf

@@ -1,0 +1,7 @@
+# kaniko's images are built and pushed by Conduit (https://conduit.suh.dev).
+# The pipeline is .conduit/images.cdt.
+[project]
+name = "kaniko"
+
+[secrets]
+DOCR = { description = "Push token for registry.digitalocean.com/studyhut, as <token>:<token>", type = "String" }
