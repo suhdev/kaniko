@@ -20,12 +20,14 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/suhdev/kaniko/pkg/config"
 	"github.com/suhdev/kaniko/pkg/constants"
 	"github.com/suhdev/kaniko/pkg/util"
 )
 
 const (
 	TarBuildContextPrefix = "tar://"
+	OCIBuildContextPrefix = "oci://"
 )
 
 type BuildOptions struct {
@@ -33,6 +35,23 @@ type BuildOptions struct {
 	GitSingleBranch      bool
 	GitRecurseSubmodules bool
 	InsecureSkipTLS      bool
+	// GitDepth makes a shallow clone (and shallow submodules) when > 0.
+	GitDepth int
+	// GitSSHKey, GitKnownHosts and GitTokenFile are credentials for git
+	// contexts; the GIT_* environment variables are used when unset.
+	GitSSHKey     string
+	GitKnownHosts string
+	GitTokenFile  string
+
+	// S3Endpoint, S3Region and S3ForcePathStyle configure s3:// contexts
+	// for S3-compatible stores such as MinIO, Ceph or R2.
+	S3Endpoint       string
+	S3Region         string
+	S3ForcePathStyle bool
+
+	// RegistryOptions and Platform are used to pull oci:// contexts.
+	RegistryOptions config.RegistryOptions
+	Platform        string
 }
 
 // BuildContext unifies calls to download and unpack the build context.
@@ -53,7 +72,7 @@ func GetBuildContext(srcContext string, opts BuildOptions) (BuildContext, error)
 		case constants.GCSBuildContextPrefix:
 			return &GCS{context: srcContext}, nil
 		case constants.S3BuildContextPrefix:
-			return &S3{context: srcContext}, nil
+			return &S3{context: srcContext, opts: opts}, nil
 		case constants.LocalDirBuildContextPrefix:
 			return &Dir{context: context}, nil
 		case constants.GitBuildContextPrefix:
@@ -65,7 +84,9 @@ func GetBuildContext(srcContext string, opts BuildOptions) (BuildContext, error)
 			return &HTTPSTar{context: srcContext}, nil
 		case TarBuildContextPrefix:
 			return &Tar{context: context}, nil
+		case OCIBuildContextPrefix:
+			return &OCI{context: context, opts: opts}, nil
 		}
 	}
-	return nil, errors.New("unknown build context prefix provided, please use one of the following: gs://, dir://, tar://, s3://, git://, https://")
+	return nil, errors.New("unknown build context prefix provided, please use one of the following: gs://, dir://, tar://, s3://, git://, https://, oci://")
 }

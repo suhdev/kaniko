@@ -17,11 +17,16 @@ limitations under the License.
 package remote
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/suhdev/kaniko/pkg/config"
 	"github.com/suhdev/kaniko/pkg/creds"
+	"github.com/suhdev/kaniko/pkg/registries"
+	"github.com/suhdev/kaniko/pkg/retry"
 	"github.com/suhdev/kaniko/pkg/util"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -55,71 +60,134 @@ func RetrieveRemoteImage(image string, opts config.RegistryOptions, customPlatfo
 		return nil, err
 	}
 
-	if newRegURLs, found := opts.RegistryMaps[ref.Context().RegistryStr()]; found {
-		for _, registryMapping := range newRegURLs {
+	sources, err := pullSources(ref, opts)
+	if err != nil {
+		return nil, err
+	}
 
-			regToMapTo, repositoryPrefix := parseRegistryMapping(registryMapping)
+	var errs []error
+	for _, src := range sources {
+		logrus.Infof("Retrieving image %s from registry %s", src.ref, src.registry)
+		retryFunc := func() (v1.Image, error) {
+			return remoteImageFunc(src.ref, remoteOptions(src.registry, opts, customPlatform)...)
+		}
+		remoteImage, err := retry.DoWithResult(context.Background(), opts.OperationRetryPolicy(opts.ImageDownloadRetry), "retrieving "+src.ref.String(), retryFunc)
+		if err == nil {
+			manifestCache[cacheKey] = remoteImage
+			return remoteImage, nil
+		}
+		if !src.mirror {
+			return nil, err
+		}
+		logrus.Warnf("Failed to retrieve image %s from mirror %s: %s. Will try the next mirror, or fall back to the original registry.", src.ref, src.registry, err)
+		errs = append(errs, err)
+	}
+	return nil, fmt.Errorf("image %s not found on any configured mirror and fallback to the original registry is disabled: %w", ref, errors.Join(errs...))
+}
 
-			insecurePull := opts.InsecurePull || opts.InsecureRegistries.Contains(regToMapTo)
+// pullSource is one place to try when pulling an image.
+type pullSource struct {
+	ref      name.Reference
+	registry string
+	mirror   bool
+}
 
-			remappedRepository, err := remapRepository(ref.Context(), regToMapTo, repositoryPrefix, insecurePull)
+// pullSources lists where to pull ref from, in order: the mirrors of the
+// matching registries config entry, then --registry-map/--registry-mirror
+// targets, then the registry itself (or the config entry's location), unless
+// --skip-default-registry-fallback is set and there are mirrors. Both the
+// config and --registry-map accept a registry host or a host/path prefix;
+// the matched prefix is replaced by the mirror location.
+func pullSources(ref name.Reference, opts config.RegistryOptions) ([]pullSource, error) {
+	repo := registries.Normalize(ref.Context().RegistryStr()) + "/" + ref.Context().RepositoryStr()
+
+	var sources []pullSource
+	add := func(location string, insecure, mirror bool) error {
+		host, path, _ := strings.Cut(location, "/")
+		insecure = insecure || opts.InsecurePull || opts.InsecureRegistries.Contains(host)
+		regOpts := []name.Option{name.WeakValidation}
+		if insecure {
+			regOpts = append(regOpts, name.Insecure)
+		}
+		reg, err := name.NewRegistry(host, regOpts...)
+		if err != nil {
+			return fmt.Errorf("invalid registry location %q: %w", location, err)
+		}
+		if path == "" {
+			return fmt.Errorf("registry location %q has no repository path", location)
+		}
+		sources = append(sources, pullSource{ref: setNewRepository(ref, reg.Repo(path)), registry: host, mirror: mirror})
+		return nil
+	}
+
+	primary, primaryInsecure := repo, false
+	if entry := opts.Registries.Match(repo); entry != nil {
+		if entry.Blocked {
+			return nil, fmt.Errorf("pulling %s: %w (prefix %q)", ref, registries.ErrBlocked, entry.Prefix)
+		}
+		for _, m := range entry.Mirrors {
+			if err := add(registries.Rewrite(repo, entry.Prefix, m.Location), m.Insecure, true); err != nil {
+				return nil, err
+			}
+		}
+		primary = registries.Rewrite(repo, entry.Prefix, entry.Location)
+		primaryInsecure = entry.Insecure
+	}
+
+	if key, targets := matchRegistryMap(opts.RegistryMaps, repo); key != "" {
+		for _, target := range targets {
+			if err := add(registries.Rewrite(repo, key, registries.Normalize(target)), false, true); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if len(sources) > 0 && opts.SkipDefaultRegistryFallback {
+		return sources, nil
+	}
+	if primary == repo && !primaryInsecure {
+		// Keep the reference as written (tag or digest, Docker Hub naming).
+		host := ref.Context().RegistryStr()
+		if opts.InsecurePull || opts.InsecureRegistries.Contains(host) {
+			reg, err := name.NewRegistry(host, name.WeakValidation, name.Insecure)
 			if err != nil {
 				return nil, err
 			}
-
-			remappedRef := setNewRepository(ref, remappedRepository)
-
-			logrus.Infof("Retrieving image %s from mapped registry %s", remappedRef, regToMapTo)
-			retryFunc := func() (v1.Image, error) {
-				return remoteImageFunc(remappedRef, remoteOptions(regToMapTo, opts, customPlatform)...)
-			}
-
-			var remoteImage v1.Image
-			if remoteImage, err = util.RetryWithResult(retryFunc, opts.ImageDownloadRetry, 1000); err != nil {
-				logrus.Warnf("Failed to retrieve image %s from remapped registry %s: %s. Will try with the next registry, or fallback to the original registry.", remappedRef, regToMapTo, err)
-				continue
-			}
-
-			manifestCache[cacheKey] = remoteImage
-
-			return remoteImage, nil
+			ref = setNewRegistry(ref, reg)
 		}
-
-		if len(newRegURLs) > 0 && opts.SkipDefaultRegistryFallback {
-			return nil, fmt.Errorf("image not found on any configured mapped registries for %s", ref)
-		}
+		return append(sources, pullSource{ref: ref, registry: host}), nil
 	}
-
-	registryName := ref.Context().RegistryStr()
-	if opts.InsecurePull || opts.InsecureRegistries.Contains(registryName) {
-		newReg, err := name.NewRegistry(registryName, name.WeakValidation, name.Insecure)
-		if err != nil {
-			return nil, err
-		}
-		ref = setNewRegistry(ref, newReg)
+	if err := add(primary, primaryInsecure, false); err != nil {
+		return nil, err
 	}
-
-	logrus.Infof("Retrieving image %s from registry %s", ref, registryName)
-
-	retryFunc := func() (v1.Image, error) {
-		return remoteImageFunc(ref, remoteOptions(registryName, opts, customPlatform)...)
-	}
-
-	var remoteImage v1.Image
-	if remoteImage, err = util.RetryWithResult(retryFunc, opts.ImageDownloadRetry, 1000); remoteImage != nil {
-		manifestCache[cacheKey] = remoteImage
-	}
-
-	return remoteImage, err
+	return sources, nil
 }
 
-// remapRepository adds the {repositoryPrefix}/ to the original repo, and normalizes with an additional library/ if necessary
-func remapRepository(repo name.Repository, regToMapTo string, repositoryPrefix string, insecurePull bool) (name.Repository, error) {
-	if insecurePull {
-		return name.NewRepository(repositoryPrefix+repo.RepositoryStr(), name.WithDefaultRegistry(regToMapTo), name.WeakValidation, name.Insecure)
-	} else {
-		return name.NewRepository(repositoryPrefix+repo.RepositoryStr(), name.WithDefaultRegistry(regToMapTo), name.WeakValidation)
+// matchRegistryMap returns the --registry-map key with the longest match
+// for repo, and its targets. Keys are registry hosts (docker.io and
+// index.docker.io are the same) or host/path prefixes.
+func matchRegistryMap(maps map[string][]string, repo string) (string, []string) {
+	best := ""
+	for key := range maps {
+		if k := registries.Normalize(key); registries.HasPrefix(repo, k) && len(k) > len(best) {
+			best = k
+		}
 	}
+	if best == "" {
+		return "", nil
+	}
+	keys := make([]string, 0, len(maps))
+	for key := range maps {
+		if registries.Normalize(key) == best {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	var targets []string
+	for _, key := range keys {
+		targets = append(targets, maps[key]...)
+	}
+	return best, targets
 }
 
 func setNewRepository(ref name.Reference, newRepo name.Repository) name.Reference {
@@ -154,7 +222,7 @@ func remoteOptions(registryName string, opts config.RegistryOptions, customPlatf
 	// The MakeTransport function will only return errors if there was a problem
 	// with registry certificates (Verification or mTLS)
 	if err != nil {
-		logrus.Fatalf("Unable to setup transport for registry %q: %v", customPlatform, err)
+		logrus.Fatalf("Unable to setup transport for registry %q: %v", registryName, err)
 	}
 
 	// The platform value has previously been validated.
@@ -163,21 +231,7 @@ func remoteOptions(registryName string, opts config.RegistryOptions, customPlatf
 		logrus.Fatalf("Invalid platform %q: %v", customPlatform, err)
 	}
 
-	return []remote.Option{remote.WithTransport(tr), remote.WithAuthFromKeychain(creds.GetKeychain()), remote.WithPlatform(*platform)}
-}
-
-// Parse the registry mapping
-// example: regMapping = "registry.example.com/subdir1/subdir2" will return registry.example.com and subdir1/subdir2/
-func parseRegistryMapping(regMapping string) (string, string) {
-	// Split the registry mapping by first slash
-	regURL, repositoryPrefix, _ := strings.Cut(regMapping, "/")
-
-	// Normalize with a trailing slash if not empty
-	if repositoryPrefix != "" && !strings.HasSuffix(repositoryPrefix, "/") {
-		repositoryPrefix = repositoryPrefix + "/"
-	}
-
-	return regURL, repositoryPrefix
+	return append([]remote.Option{remote.WithTransport(tr), remote.WithAuthFromKeychain(creds.GetKeychain()), remote.WithPlatform(*platform)}, opts.RetryPolicy().RemoteOptions()...)
 }
 
 func manifestCacheKey(image, platform string) string {

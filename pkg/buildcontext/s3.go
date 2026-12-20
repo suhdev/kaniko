@@ -36,6 +36,19 @@ import (
 // S3 unifies calls to download and unpack the build context.
 type S3 struct {
 	context string
+	opts    BuildOptions
+}
+
+// s3Settings resolves the endpoint, region and addressing style from the
+// flags, falling back to S3_ENDPOINT, S3_FORCE_PATH_STYLE and the AWS SDK's
+// own configuration (AWS_REGION, profiles).
+func (s *S3) s3Settings() (endpoint, region string, pathStyle bool) {
+	endpoint = s.opts.S3Endpoint
+	if endpoint == "" {
+		endpoint = os.Getenv(constants.S3EndpointEnv)
+	}
+	pathStyle = s.opts.S3ForcePathStyle || strings.EqualFold(os.Getenv(constants.S3ForcePathStyle), "true")
+	return endpoint, s.opts.S3Region, pathStyle
 }
 
 // UnpackTarFromBuildContext download and untar a file from s3
@@ -45,20 +58,28 @@ func (s *S3) UnpackTarFromBuildContext() (string, error) {
 		return "", fmt.Errorf("getting bucketname and filepath from context: %w", err)
 	}
 
-	endpoint := os.Getenv(constants.S3EndpointEnv)
-	forcePath := strings.ToLower(os.Getenv(constants.S3ForcePathStyle)) == "true"
+	endpoint, region, forcePath := s.s3Settings()
 
-	cfg, err := config.LoadDefaultConfig(context.TODO())
+	var loadOpts []func(*config.LoadOptions) error
+	if region != "" {
+		loadOpts = append(loadOpts, config.WithRegion(region))
+	}
+	cfg, err := config.LoadDefaultConfig(context.TODO(), loadOpts...)
 	if err != nil {
 		return bucket, err
+	}
+	if cfg.Region == "" && endpoint != "" {
+		// S3-compatible stores such as MinIO ignore the region, but the
+		// SDK refuses to sign without one.
+		cfg.Region = "us-east-1"
 	}
 	client := s3.NewFromConfig(cfg, func(options *s3.Options) {
 		// A custom endpoint (e.g. MinIO) applies to S3 only, not to the
 		// services used to obtain credentials.
 		if endpoint != "" {
 			options.BaseEndpoint = aws.String(endpoint)
-			options.UsePathStyle = forcePath
 		}
+		options.UsePathStyle = forcePath
 	})
 	directory := kConfig.BuildContextDir
 	tarPath := filepath.Join(directory, constants.ContextTar)

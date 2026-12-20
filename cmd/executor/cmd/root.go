@@ -105,6 +105,10 @@ func validateFlags() {
 		}
 	}
 
+	if err := opts.LoadRegistriesConfig(); err != nil {
+		logrus.Fatalf("Loading registries config: %v", err)
+	}
+
 	// Default the custom platform flag to our current platform, and validate it.
 	// A comma-separated list builds each platform and pushes an image index.
 	if opts.CustomPlatform == "" {
@@ -298,6 +302,7 @@ func addKanikoOptionsFlags() {
 	RootCmd.PersistentFlags().BoolVarP(&opts.SkipTLSVerify, "skip-tls-verify", "", false, "Push to insecure registry ignoring TLS verify")
 	RootCmd.PersistentFlags().BoolVarP(&opts.InsecurePull, "insecure-pull", "", false, "Pull from insecure registry using plain HTTP")
 	RootCmd.PersistentFlags().BoolVarP(&opts.SkipTLSVerifyPull, "skip-tls-verify-pull", "", false, "Pull from insecure registry ignoring TLS verify")
+	config.AddRegistryFlags(RootCmd.PersistentFlags(), &opts.RegistryOptions)
 	RootCmd.PersistentFlags().IntVar(&opts.PushRetry, "push-retry", 0, "Number of retries for the push operation")
 	RootCmd.PersistentFlags().BoolVar(&opts.PushIgnoreImmutableTagErrors, "push-ignore-immutable-tag-errors", false, "If true, known tag immutability errors are ignored and the push finishes with success.")
 	RootCmd.PersistentFlags().IntVar(&opts.ImageFSExtractRetry, "image-fs-extract-retry", 0, "Number of retries for image FS extraction")
@@ -341,7 +346,10 @@ func addKanikoOptionsFlags() {
 	RootCmd.PersistentFlags().StringVarP(&opts.MountCacheDir, "mount-cache-dir", "", "", "Directory that holds the caches of RUN --mount=type=cache. Mount a volume here to keep them between builds. Defaults to the 'mounts' directory under --cache-dir if that exists, and to <kaniko-dir>/mount-cache otherwise.")
 	RootCmd.PersistentFlags().StringVarP(&opts.MountCacheMaxSize, "mount-cache-max-size", "", "", "Prune the least recently used caches of RUN --mount=type=cache after the build until they take at most this size, such as 10GB. Unlimited by default.")
 	RootCmd.PersistentFlags().BoolVarP(&opts.RunV2, "use-new-run", "", false, "Use the experimental run implementation for detecting changes without requiring file system snapshots.")
-	RootCmd.PersistentFlags().Var(&opts.Git, "git", "Branch to clone if build context is a git repository")
+	RootCmd.PersistentFlags().StringVar(&opts.S3.Endpoint, "s3-endpoint", "", "Endpoint URL for s3:// contexts in S3-compatible stores such as MinIO, Ceph or Cloudflare R2. Defaults to $S3_ENDPOINT.")
+	RootCmd.PersistentFlags().StringVar(&opts.S3.Region, "s3-region", "", "Region for s3:// contexts. Defaults to the AWS SDK configuration ($AWS_REGION, profiles), or us-east-1 with a custom endpoint.")
+	RootCmd.PersistentFlags().BoolVar(&opts.S3.ForcePathStyle, "s3-force-path-style", false, "Use path-style addressing (endpoint/bucket/key) for s3:// contexts, which most S3-compatible stores need. Defaults to $S3_FORCE_PATH_STYLE.")
+	RootCmd.PersistentFlags().Var(&opts.Git, "git", "Options for a git:// build context, as key=value; set it repeatedly. Keys: branch, single-branch, recurse-submodules, insecure-skip-tls, depth (shallow clone), ssh-key (private key file for ssh), known-hosts (file), token-file (file holding an HTTPS token).")
 	RootCmd.PersistentFlags().BoolVarP(&opts.CacheCopyLayers, "cache-copy-layers", "", false, "Caches copy layers")
 	RootCmd.PersistentFlags().BoolVarP(&opts.CacheRunLayers, "cache-run-layers", "", true, "Caches run layers")
 	RootCmd.PersistentFlags().VarP(&opts.IgnorePaths, "ignore-path", "", "Ignore these paths when taking a snapshot. Set it repeatedly for multiple paths.")
@@ -512,6 +520,15 @@ func resolveSourceContext() error {
 		GitSingleBranch:      opts.Git.SingleBranch,
 		GitRecurseSubmodules: opts.Git.RecurseSubmodules,
 		InsecureSkipTLS:      opts.Git.InsecureSkipTLS,
+		GitDepth:             opts.Git.Depth,
+		GitSSHKey:            opts.Git.SSHKey,
+		GitKnownHosts:        opts.Git.KnownHosts,
+		GitTokenFile:         opts.Git.TokenFile,
+		S3Endpoint:           opts.S3.Endpoint,
+		S3Region:             opts.S3.Region,
+		S3ForcePathStyle:     opts.S3.ForcePathStyle,
+		RegistryOptions:      opts.RegistryOptions,
+		Platform:             opts.CustomPlatform,
 	})
 	if err != nil {
 		return err

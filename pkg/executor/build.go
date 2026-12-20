@@ -17,6 +17,7 @@ limitations under the License.
 package executor
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -44,6 +45,7 @@ import (
 	"github.com/suhdev/kaniko/pkg/dockerfile"
 	image_util "github.com/suhdev/kaniko/pkg/image"
 	"github.com/suhdev/kaniko/pkg/image/remote"
+	"github.com/suhdev/kaniko/pkg/retry"
 	"github.com/suhdev/kaniko/pkg/rootdir"
 	"github.com/suhdev/kaniko/pkg/runmount"
 	"github.com/suhdev/kaniko/pkg/snapshot"
@@ -431,7 +433,7 @@ func (s *stageBuilder) build() error {
 			return err
 		}
 
-		if err := util.Retry(retryFunc, s.opts.ImageFSExtractRetry, 1000); err != nil {
+		if err := retry.Do(context.Background(), s.opts.OperationRetryPolicy(s.opts.ImageFSExtractRetry), "extracting base image filesystem", retryFunc); err != nil {
 			return fmt.Errorf("failed to get filesystem from image: %w", err)
 		}
 		if config.InRootDir() {

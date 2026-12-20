@@ -29,6 +29,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/partial"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/sirupsen/logrus"
 	"github.com/suhdev/kaniko/pkg/config"
@@ -158,10 +159,10 @@ func registryRef(ref name.Reference, opts *config.RegistryOptions) (name.Referen
 	if err != nil {
 		return nil, nil, fmt.Errorf("making transport for registry %q: %w", registryName, err)
 	}
-	return ref, []remote.Option{
+	return ref, append([]remote.Option{
 		remote.WithAuthFromKeychain(creds.GetKeychain()),
-		remote.WithTransport(&withUserAgent{t: newRetry(rt)}),
-	}, nil
+		remote.WithTransport(&withUserAgent{t: newRetry(rt, transport.WithRetryBackoff(opts.RetryPolicy().Backoff()))}),
+	}, opts.RetryPolicy().RemoteOptions()...), nil
 }
 
 // ManifestSources returns the images that `executor manifest` puts in an
