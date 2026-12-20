@@ -67,6 +67,12 @@ func (a *AddCommand) ExecuteCommand(config *v1.Config, buildArgs *dockerfile.Bui
 	if err != nil {
 		return fmt.Errorf("getting user group from chown: %w", err)
 	}
+	if a.cmd.Chown == "" {
+		// Like Docker, added files belong to root unless --chown says
+		// otherwise, whoever owns them in the build context. Local tar
+		// archives keep the owners recorded in them.
+		uid, gid = 0, 0
+	}
 
 	checksum, err := util.ResolveEnvironmentReplacement(a.cmd.Checksum, replacementEnvs, false)
 	if err != nil {

@@ -120,6 +120,12 @@ for c in "${cases[@]}"; do
     *) failed=$((failed + 1)) ;;
   esac
   echo "    $result"
+  # Show why a case failed in the log too; the job summary is not always at hand.
+  case $result in
+    ❌\ differs*) head -n 50 "$o/diff.txt" | sed 's/^/      /' ;;
+    ❌\ kaniko*) tail -n 20 "$o/kaniko.log" | sed 's/^/      /' ;;
+    ⚠️*) tail -n 20 "$o/buildx.log" | sed 's/^/      /' ;;
+  esac
   rows+=("| \`$c\` | $features | $result |")
 done
 
