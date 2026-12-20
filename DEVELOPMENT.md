@@ -14,7 +14,7 @@ First you will need to setup your GitHub account and create a fork:
 
 Once you have those, you can iterate on kaniko:
 
-1. [Run your instance of kaniko](README.md#running-kaniko)
+1. [Run your instance of kaniko](docs/getting-started.md)
 1. [Verifying kaniko builds](#verifying-kaniko-builds)
 1. [Run kaniko tests](#testing-kaniko)
 

@@ -7,6 +7,44 @@ before it runs the instruction. A hit is extracted instead of run; a miss is
 built and pushed to the cache. Base images can also be kept in a local
 `--cache-dir` filled by the warmer.
 
+## Caching Layers
+
+kaniko can cache layers created by `RUN`(configured by flag
+`--cache-run-layers`) and `COPY` (configured by flag `--cache-copy-layers`)
+commands in a remote repository. Before executing a command, kaniko checks the
+cache for the layer. If it exists, kaniko will pull and extract the cached layer
+instead of executing the command. If not, kaniko will execute the command and
+then push the newly created layer to the cache.
+
+Users can opt into caching by setting the `--cache=true` flag. A remote
+repository for storing cached layers can be provided via the `--cache-repo`
+flag. If this flag isn't provided, a cached repo will be inferred from the
+`--destination` provided.
+
+## Caching Base Images
+
+kaniko can cache images in a local directory that can be volume mounted into the
+kaniko pod. To do so, the cache must first be populated, as it is read-only. We
+provide a kaniko cache warming image at `ghcr.io/suhdev/kaniko/warmer`:
+
+```shell
+docker run -v $(pwd):/workspace ghcr.io/suhdev/kaniko/warmer:latest --cache-dir=/workspace/cache --image=<image to cache> --image=<another image to cache>
+docker run -v $(pwd):/workspace ghcr.io/suhdev/kaniko/warmer:latest --cache-dir=/workspace/cache --dockerfile=<path to dockerfile>
+docker run -v $(pwd):/workspace ghcr.io/suhdev/kaniko/warmer:latest --cache-dir=/workspace/cache --dockerfile=<path to dockerfile> --build-arg version=1.19
+```
+
+`--image` can be specified for any number of desired images. `--dockerfile` can
+be specified for the path of dockerfile for cache.These command will combined to
+cache those images by digest in a local directory named `cache`. Once the cache
+is populated, caching is opted into with the same `--cache=true` flag as above.
+The location of the local cache is provided via the `--cache-dir` flag,
+defaulting to `/cache` as with the cache warmer. See the `examples` directory
+for how to use with kubernetes clusters and persistent cache volumes.
+
+Images older than `--cache-ttl` are ignored by the executor and downloaded
+again by the warmer. `warmer prune --cache-dir=/cache --cache-ttl=168h`
+removes them; add `--dry-run` to only list them.
+
 ## Cache keys
 
 A layer is cached under the SHA-256 of its composite key: the key of the

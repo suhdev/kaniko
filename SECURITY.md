@@ -27,4 +27,4 @@ wish to be credited.
 
 Release images are signed keylessly with cosign and carry SBOM and provenance
 attestations. See
-[Verifying Signed Kaniko Images](README.md#verifying-signed-kaniko-images).
+[Verifying Signed Kaniko Images](docs/security.md#verifying-kaniko-images).

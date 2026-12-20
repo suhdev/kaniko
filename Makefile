@@ -97,6 +97,18 @@ benchmark-cache:
 test-with-coverage: test
 	go tool cover -html=out/coverage.out
 
+# Regenerates the command-line reference in docs/reference from the code.
+.PHONY: docs
+docs:
+	go run ./hack/gendocs -out docs/reference
+
+# Builds the documentation site into site/ (needs Python 3).
+.PHONY: docs-site
+docs-site: docs
+	python3 -m venv out/docs-venv
+	out/docs-venv/bin/pip install -q -r docs/requirements.txt
+	NO_MKDOCS_2_WARNING=1 out/docs-venv/bin/mkdocs build --strict --site-dir site
+
 .PHONY: vet
 vet:
 	go vet ./...

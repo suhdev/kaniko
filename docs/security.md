@@ -6,7 +6,7 @@ inside kaniko's container. Treat a kaniko build like running the Dockerfile's
 commands yourself, as root, in that container.
 
 This page says what kaniko does and does not isolate, and how to deploy it.
-To report a vulnerability, see [SECURITY.md](../SECURITY.md).
+To report a vulnerability, see [SECURITY.md](https://github.com/suhdev/kaniko/blob/main/SECURITY.md).
 
 ## What kaniko isolates
 
@@ -147,7 +147,36 @@ For builds of Dockerfiles you do not control, put a real sandbox around kaniko:
 
 ## Supply chain
 
-- Pin the kaniko image by digest, and verify its signature (see the README's
-  "Verifying Signed Kaniko Images").
+- Pin the kaniko image by digest, and verify its signature (see
+  [Verifying kaniko images](#verifying-kaniko-images)).
 - Pin base images by digest, and use `--reproducible` to make builds
   comparable.
+
+## Verifying kaniko images
+
+Images published by this fork are signed keylessly with
+[cosign](https://github.com/sigstore/cosign) using the GitHub Actions OIDC
+identity of the release workflow, so there is no public key to distribute.
+
+```shell
+cosign verify ghcr.io/suhdev/kaniko/executor:latest \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github.com/suhdev/kaniko/\.github/workflows/(images|release)\.yaml@refs/(heads/main|tags/v.*)$'
+```
+
+Each image also carries:
+
+- an SPDX SBOM attestation, signed with the same identity:
+  `cosign verify-attestation --type spdxjson <same flags as above> ghcr.io/suhdev/kaniko/executor:latest`
+- a SLSA build provenance attestation:
+  `gh attestation verify oci://ghcr.io/suhdev/kaniko/executor:latest --repo suhdev/kaniko`
+- BuildKit SBOM and provenance attestations:
+  `docker buildx imagetools inspect ghcr.io/suhdev/kaniko/executor:latest --format '{{ json .SBOM }}'`
+
+Release binaries (`executor-linux-<arch>`, `warmer-linux-<arch>`) are attached to
+each [GitHub release](https://github.com/suhdev/kaniko/releases) with a
+`checksums.txt` and can be verified with
+`gh attestation verify <file> --repo suhdev/kaniko`.
+
+Images published by upstream (`gcr.io/kaniko-project/*`, up to v1.24.0) were
+signed with a different key and are not covered by this fork.

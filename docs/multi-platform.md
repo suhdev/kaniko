@@ -165,7 +165,7 @@ jobs:
 ```
 
 The `multi-platform` workflow of this repository
-([.github/workflows/multi-platform.yaml](../.github/workflows/multi-platform.yaml))
+([.github/workflows/multi-platform.yaml](https://github.com/suhdev/kaniko/blob/main/.github/workflows/multi-platform.yaml))
 runs both workflows against a local registry on every change: amd64 and arm64
 built in parallel and merged with `executor manifest`, and the same
 Dockerfile built for both platforms in one run.
