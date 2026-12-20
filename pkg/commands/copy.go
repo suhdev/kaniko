@@ -112,6 +112,10 @@ func (c *CopyCommand) IsLinked() bool {
 	return c.cmd.Link
 }
 
+func (c *CopyCommand) Chown() string {
+	return c.cmd.Chown
+}
+
 func (c *CopyCommand) MetadataOnly() bool {
 	return false
 }
@@ -165,7 +169,7 @@ func (cr *CachingCopyCommand) ExecuteCommand(config *v1.Config, buildArgs *docke
 		return fmt.Errorf("expected %d layers but got %d", 1, len(layers))
 	}
 
-	cr.layer = layers[0]
+	cr.layer = unwrapLayer(layers[0])
 	cr.extractedFiles, err = util.GetFSFromLayers(kConfig.RootDir, layers, util.ExtractFunc(cr.extractFn), util.IncludeWhiteout())
 
 	logrus.Debugf("ExtractedFiles: %s", cr.extractedFiles)
@@ -194,6 +198,10 @@ func (cr *CachingCopyCommand) ExtraCacheKeys(replacementEnvs []string) ([]string
 
 func (cr *CachingCopyCommand) IsLinked() bool {
 	return cr.cmd.Link
+}
+
+func (cr *CachingCopyCommand) Chown() string {
+	return cr.cmd.Chown
 }
 
 func (cr *CachingCopyCommand) MetadataOnly() bool {

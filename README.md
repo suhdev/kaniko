@@ -523,9 +523,11 @@ cache for the layer. If it exists, kaniko will pull and extract the cached layer
 instead of executing the command. If not, kaniko will execute the command and
 then push the newly created layer to the cache.
 
-Note that kaniko cannot read layers from the cache after a cache miss: once a
-layer has not been found in the cache, all subsequent layers are built locally
-without consulting the cache.
+Cache lookups run in parallel and do not stop at the first miss: a later layer
+whose inputs were built before is still found. Intermediate stages that later
+stages only copy files from are skipped entirely when nothing they depend on
+changed. See [docs/caching.md](docs/caching.md) for what goes into a cache key,
+how lookups work, and expiry and pruning.
 
 Users can opt into caching by setting the `--cache=true` flag. A remote
 repository for storing cached layers can be provided via the `--cache-repo`
@@ -551,6 +553,10 @@ is populated, caching is opted into with the same `--cache=true` flag as above.
 The location of the local cache is provided via the `--cache-dir` flag,
 defaulting to `/cache` as with the cache warmer. See the `examples` directory
 for how to use with kubernetes clusters and persistent cache volumes.
+
+Images older than `--cache-ttl` are ignored by the executor and downloaded
+again by the warmer. `warmer prune --cache-dir=/cache --cache-ttl=168h`
+removes them; add `--dry-run` to only list them.
 
 ### Pushing to Different Registries
 
@@ -865,9 +871,11 @@ cache for the layer. If it exists, kaniko will pull and extract the cached layer
 instead of executing the command. If not, kaniko will execute the command and
 then push the newly created layer to the cache.
 
-Note that kaniko cannot read layers from the cache after a cache miss: once a
-layer has not been found in the cache, all subsequent layers are built locally
-without consulting the cache.
+Cache lookups run in parallel and do not stop at the first miss: a later layer
+whose inputs were built before is still found. Intermediate stages that later
+stages only copy files from are skipped entirely when nothing they depend on
+changed. See [docs/caching.md](docs/caching.md) for what goes into a cache key,
+how lookups work, and expiry and pruning.
 
 Users can opt into caching by setting the `--cache=true` flag. A remote
 repository for storing cached layers can be provided via the `--cache-repo`
@@ -893,6 +901,10 @@ is populated, caching is opted into with the same `--cache=true` flag as above.
 The location of the local cache is provided via the `--cache-dir` flag,
 defaulting to `/cache` as with the cache warmer. See the `examples` directory
 for how to use with kubernetes clusters and persistent cache volumes.
+
+Images older than `--cache-ttl` are ignored by the executor and downloaded
+again by the warmer. `warmer prune --cache-dir=/cache --cache-ttl=168h`
+removes them; add `--dry-run` to only list them.
 
 ### Pushing to Different Registries
 
@@ -1217,7 +1229,9 @@ Set this flag to cache run layers (default=true).
 
 #### Flag `--cache-ttl duration`
 
-Cache timeout in hours. Defaults to two weeks.
+How long cache entries stay valid, as a duration such as `6h` or `168h`.
+Older layers in `--cache-repo` and base images in `--cache-dir` are ignored.
+`0` keeps entries forever. Defaults to two weeks.
 
 #### Flag `--cleanup`
 

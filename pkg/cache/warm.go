@@ -159,9 +159,13 @@ func (w *Warmer) Warm(image string, opts *config.WarmerOptions) (v1.Hash, error)
 	}
 
 	if !opts.Force {
+		// An expired entry is downloaded again, which renews it.
 		_, err := w.Local(&opts.CacheOptions, digest.String())
-		if err == nil || IsExpired(err) {
+		if err == nil {
 			return v1.Hash{}, AlreadyCachedErr{}
+		}
+		if IsExpired(err) {
+			logrus.Infof("Cached image %s expired, downloading it again", image)
 		}
 	}
 

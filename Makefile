@@ -88,6 +88,12 @@ BENCHMARK_OUT ?= out/benchmark/snapshot.json
 benchmark-snapshot:
 	go run ./hack/benchmark/snapshot -files $(BENCHMARK_FILES) -out $(BENCHMARK_OUT)
 
+# Benchmarks cache lookups of a cache-hit build against a registry with
+# latency, one at a time as before E6 and in parallel with prefetching.
+.PHONY: benchmark-cache
+benchmark-cache:
+	go test -run '^$$' -bench BenchmarkCacheLookup -benchtime 5x ./pkg/executor
+
 test-with-coverage: test
 	go tool cover -html=out/coverage.out
 

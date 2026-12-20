@@ -38,23 +38,31 @@ type WorkdirCommand struct {
 // For testing
 var mkdirAllWithPermissions = util.MkdirAllWithPermissions
 
+// WorkingDir returns the working directory that the command sets, without
+// creating it.
+func (w *WorkdirCommand) WorkingDir(config *v1.Config, buildArgs *dockerfile.BuildArgs) (string, error) {
+	replacementEnvs := buildArgs.ReplacementEnvs(config.Env)
+	resolvedWorkingDir, err := util.ResolveEnvironmentReplacement(w.cmd.Path, replacementEnvs, true)
+	if err != nil {
+		return "", err
+	}
+	if filepath.IsAbs(resolvedWorkingDir) {
+		return resolvedWorkingDir, nil
+	}
+	if config.WorkingDir != "" {
+		return filepath.Join(config.WorkingDir, resolvedWorkingDir), nil
+	}
+	return filepath.Join("/", resolvedWorkingDir), nil
+}
+
 func (w *WorkdirCommand) ExecuteCommand(config *v1.Config, buildArgs *dockerfile.BuildArgs) error {
 	logrus.Info("Cmd: workdir")
-	workdirPath := w.cmd.Path
 	replacementEnvs := buildArgs.ReplacementEnvs(config.Env)
-	resolvedWorkingDir, err := util.ResolveEnvironmentReplacement(workdirPath, replacementEnvs, true)
+	workingDir, err := w.WorkingDir(config, buildArgs)
 	if err != nil {
 		return err
 	}
-	if filepath.IsAbs(resolvedWorkingDir) {
-		config.WorkingDir = resolvedWorkingDir
-	} else {
-		if config.WorkingDir != "" {
-			config.WorkingDir = filepath.Join(config.WorkingDir, resolvedWorkingDir)
-		} else {
-			config.WorkingDir = filepath.Join("/", resolvedWorkingDir)
-		}
-	}
+	config.WorkingDir = workingDir
 	logrus.Infof("Changed working directory to %s", config.WorkingDir)
 
 	// Only create and snapshot the dir if it didn't exist already

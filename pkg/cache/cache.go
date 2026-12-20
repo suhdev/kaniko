@@ -89,11 +89,10 @@ func verifyImage(img v1.Image, cacheTTL time.Duration, cache string) error {
 		return fmt.Errorf("retrieving config file for %s: %w", cache, err)
 	}
 
-	expiry := cf.Created.Add(cacheTTL)
 	// Layer is stale, rebuild it.
-	if expiry.Before(time.Now()) {
+	if Expired(cf.Created.Time, cacheTTL, time.Now()) {
 		logrus.Infof("Cache entry expired: %s", cache)
-		return fmt.Errorf("Cache entry expired: %s", cache)
+		return ExpiredErr{msg: fmt.Sprintf("Cache entry expired: %s (created %s)", cache, cf.Created.Format(time.RFC3339))}
 	}
 
 	// Force the manifest to be populated
@@ -101,6 +100,19 @@ func verifyImage(img v1.Image, cacheTTL time.Duration, cache string) error {
 		return err
 	}
 	return nil
+}
+
+// Expired reports whether a cache entry created at created is older than
+// ttl at now. A ttl of zero or less never expires, and an entry without a
+// creation time cannot be aged, so it always counts as expired.
+func Expired(created time.Time, ttl time.Duration, now time.Time) bool {
+	if ttl <= 0 {
+		return false
+	}
+	if created.IsZero() {
+		return true
+	}
+	return created.Add(ttl).Before(now)
 }
 
 // LayoutCache is the OCI image layout cache
@@ -185,8 +197,7 @@ func LocalSource(opts *config.CacheOptions, cacheKey string) (v1.Image, error) {
 	}
 
 	// A stale cache is a bad cache
-	expiry := fi.ModTime().Add(opts.CacheTTL)
-	if expiry.Before(time.Now()) {
+	if Expired(fi.ModTime(), opts.CacheTTL, time.Now()) {
 		msg := fmt.Sprintf("Cached image is too old: %v", fi.ModTime())
 		logrus.Debug(msg)
 		return nil, ExpiredErr{msg: msg}

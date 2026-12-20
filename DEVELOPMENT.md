@@ -155,9 +155,17 @@ make benchmark-snapshot BENCHMARK_FILES=100000
 go run ./hack/benchmark/snapshot compare base.json out/benchmark/snapshot.json
 ```
 
-On a pull request, add the `benchmark` label (or run the "Snapshot benchmark"
+On a pull request, add the `benchmark` label (or run the "Benchmarks"
 workflow by hand) to compare the pull request with its base branch; the
 results are in the job summary.
+
+#### Cache benchmark
+
+`make benchmark-cache` measures the cache lookups of a cache-hit build: 16
+cached layers of 2 MiB in an in-process registry that adds 20 ms to every
+request. `sequential` looks up and downloads one layer at a time, as kaniko
+did before; `parallel` is the current lookup with background prefetching.
+The `benchmark` label runs it too.
 
 #### Build benchmarks
 

@@ -64,6 +64,7 @@ type snapShotter interface {
 	Init() error
 	TakeSnapshotFS() (string, error)
 	TakeSnapshot([]string, bool, bool) (string, error)
+	Absorb([]string) error
 }
 
 // stageBuilder contains all fields necessary to build one stage of a Dockerfile
@@ -82,6 +83,7 @@ type stageBuilder struct {
 	stageIdxToDigest map[string]string
 	snapshotter      snapShotter
 	layerCache       cache.LayerCache
+	prefetcher       *cache.Prefetcher
 	pushLayerToCache cachePusher
 }
 
@@ -128,8 +130,11 @@ func newStageBuilder(args *dockerfile.BuildArgs, opts *config.KanikoOptions, sta
 		crossStageDeps:   crossStageDeps,
 		digestToCacheKey: dcm,
 		stageIdxToDigest: sid,
-		layerCache:       newLayerCache(opts),
+		layerCache:       layerCacheFactory(opts),
 		pushLayerToCache: pushLayerToCache,
+	}
+	if _, ok := s.layerCache.(*cache.RegistryCache); ok {
+		s.prefetcher = cache.NewPrefetcher(filepath.Join(config.KanikoDir, "cache-prefetch"), cachePrefetchConcurrency)
 	}
 
 	for _, cmd := range s.stage.Commands {
@@ -183,6 +188,9 @@ func initConfig(img partial.WithConfigFile, opts *config.KanikoOptions) (*v1.Con
 	return imageConfig, nil
 }
 
+// layerCacheFactory returns the layer cache of a stage; tests replace it.
+var layerCacheFactory = newLayerCache
+
 func newLayerCache(opts *config.KanikoOptions) cache.LayerCache {
 	if isOCILayout(opts.CacheRepo) {
 		return &cache.LayoutCache{
@@ -214,6 +222,11 @@ func (s *stageBuilder) populateCompositeKey(command commands.DockerCommand, file
 			compositeKey.AddKey(fmt.Sprintf("|%d", len(replacementEnvs)))
 			compositeKey.AddKey(replacementEnvs...)
 		}
+	} else if refs := referencedVars(command.String(), replacementEnvs); len(refs) > 0 {
+		// The instruction text is not expanded, so the values of the
+		// variables it refers to, such as COPY src ${DEST}, are added.
+		compositeKey.AddKey(fmt.Sprintf("|ref%d", len(refs)))
+		compositeKey.AddKey(refs...)
 	}
 
 	// Add the next command to the cache key.
@@ -237,10 +250,18 @@ func (s *stageBuilder) populateCompositeKey(command commands.DockerCommand, file
 // cacheKey returns the key a command's layer is cached under. It is the hash of
 // the composite key of every command up to this one, except for COPY --link,
 // whose layer does not depend on the layers below it: its key only covers the
-// command itself, so it stays a cache hit when only the base image changes.
-func (s *stageBuilder) cacheKey(command commands.DockerCommand, files []string, compositeKey CompositeCache, args *dockerfile.BuildArgs, env []string) (string, error) {
-	if l, ok := command.(commands.LinkedCommand); ok && l.IsLinked() {
-		linkKey, err := s.populateCompositeKey(command, files, *NewCompositeCache("copy --link"), args, env)
+// command itself and the working directory that a relative destination is
+// resolved against, so it stays a cache hit when only the base image or an
+// earlier instruction changes.
+func (s *stageBuilder) cacheKey(command commands.DockerCommand, files []string, compositeKey CompositeCache, args *dockerfile.BuildArgs, cfg *v1.Config) (string, error) {
+	var env []string
+	workdir := ""
+	if cfg != nil {
+		env = cfg.Env
+		workdir = cfg.WorkingDir
+	}
+	if l, ok := command.(commands.LinkedCommand); ok && linkIndependent(l, args.ReplacementEnvs(env)) {
+		linkKey, err := s.populateCompositeKey(command, files, *NewCompositeCache("copy --link", "workdir="+workdir), args, env)
 		if err != nil {
 			return "", err
 		}
@@ -249,91 +270,136 @@ func (s *stageBuilder) cacheKey(command commands.DockerCommand, files []string, 
 	return compositeKey.Hash()
 }
 
-func (s *stageBuilder) optimize(compositeKey CompositeCache, cfg v1.Config) error {
-	if !s.opts.Cache {
-		return nil
-	}
+// cacheProbeConcurrency bounds the cache lookups of a stage that run at once.
+var cacheProbeConcurrency = 8
+
+// cachePrefetchConcurrency bounds the cached layers downloaded at once.
+var cachePrefetchConcurrency = 4
+
+// cacheProbe is the cache lookup of one command.
+type cacheProbe struct {
+	index int
+	key   string
+	img   v1.Image
+	err   error
+}
+
+// cacheKeys computes the cache key of every command whose output is cached.
+// It runs the metadata-only commands on a copy of the config, since later
+// keys depend on them, and records the key of the whole stage.
+func (s *stageBuilder) cacheKeys(compositeKey CompositeCache, cfg v1.Config) ([]cacheProbe, error) {
 	var buildArgs = s.args.Clone()
 	// Restore build args back to their original values
 	defer func() {
 		s.args = buildArgs
 	}()
 
-	stopCache := false
-	// Possibly replace commands with their cached implementations.
-	// We walk through all the commands, running any commands that only operate on metadata.
-	// We throw the metadata away after, but we need it to properly track command dependencies
-	// for things like COPY ${FOO} or RUN commands that use environment variables.
+	var probes []cacheProbe
 	for i, command := range s.cmds {
 		if command == nil {
 			continue
 		}
 		files, err := command.FilesUsedFromContext(&cfg, s.args)
 		if err != nil {
-			return fmt.Errorf("failed to get files used from context: %w", err)
+			return nil, fmt.Errorf("failed to get files used from context: %w", err)
 		}
 
 		compositeKey, err = s.populateCompositeKey(command, files, compositeKey, s.args, cfg.Env)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		logrus.Debugf("Optimize: composite key for command %v %v", command.String(), compositeKey)
 		ck, err := compositeKey.Hash()
 		if err != nil {
-			return fmt.Errorf("failed to hash composite key: %w", err)
+			return nil, fmt.Errorf("failed to hash composite key: %w", err)
 		}
 		s.finalCacheKey = ck
 
-		layerKey, err := s.cacheKey(command, files, compositeKey, s.args, cfg.Env)
-		if err != nil {
-			return fmt.Errorf("failed to hash cache key: %w", err)
-		}
-		logrus.Debugf("Optimize: cache key for command %v %v", command.String(), layerKey)
-
-		linked := false
-		if l, ok := command.(commands.LinkedCommand); ok {
-			linked = l.IsLinked()
-		}
-
-		// A linked layer does not depend on earlier misses, so it is looked up anyway.
-		if command.ShouldCacheOutput() && (!stopCache || linked) {
-			img, err := s.layerCache.RetrieveLayer(layerKey)
-
+		if command.ShouldCacheOutput() {
+			layerKey, err := s.cacheKey(command, files, compositeKey, s.args, &cfg)
 			if err != nil {
-				logrus.Debugf("Failed to retrieve layer: %s", err)
-				logrus.Infof("No cached layer found for cmd %s", command.String())
-				logrus.Debugf("Key missing was: %s", compositeKey.Key())
-				if !linked {
-					stopCache = true
-				}
-				continue
+				return nil, fmt.Errorf("failed to hash cache key: %w", err)
 			}
-
-			if cacheCmd := command.CacheCommand(img); cacheCmd != nil {
-				logrus.Infof("Using caching version of cmd: %s", command.String())
-				s.cmds[i] = cacheCmd
-			}
+			logrus.Debugf("Optimize: cache key for command %v %v", command.String(), layerKey)
+			probes = append(probes, cacheProbe{index: i, key: layerKey})
 		}
 
 		// Mutate the config for any commands that require it.
 		if command.MetadataOnly() {
 			if err := command.ExecuteCommand(&cfg, s.args); err != nil {
-				return err
+				return nil, err
 			}
+		} else if w, ok := command.(*commands.WorkdirCommand); ok {
+			// WORKDIR also creates the directory, which must wait for
+			// the build; the keys of COPY --link only need its path.
+			if cfg.WorkingDir, err = w.WorkingDir(&cfg, s.args); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return probes, nil
+}
+
+// probeCache looks up every key at once, up to cacheProbeConcurrency at a
+// time, and starts downloading the layers it finds.
+func (s *stageBuilder) probeCache(probes []cacheProbe) {
+	var g errgroup.Group
+	g.SetLimit(cacheProbeConcurrency)
+	for i := range probes {
+		g.Go(func() error {
+			probes[i].img, probes[i].err = s.layerCache.RetrieveLayer(probes[i].key)
+			if probes[i].err == nil && s.prefetcher != nil {
+				probes[i].img = s.prefetcher.Prefetch(probes[i].img)
+			}
+			return nil
+		})
+	}
+	_ = g.Wait()
+}
+
+// optimize replaces every command whose layer is in the cache with its cached
+// version. Cache keys only depend on the inputs of a command and of the ones
+// before it, never on what an earlier command produced, so a miss does not
+// stop the lookups that follow it: a layer after it is found whenever the same
+// inputs were built before.
+func (s *stageBuilder) optimize(compositeKey CompositeCache, cfg v1.Config) error {
+	if !s.opts.Cache {
+		return nil
+	}
+	probes, err := s.cacheKeys(compositeKey, cfg)
+	if err != nil {
+		return err
+	}
+	s.probeCache(probes)
+	for _, p := range probes {
+		command := s.cmds[p.index]
+		if p.err != nil {
+			logrus.Debugf("Failed to retrieve layer: %s", p.err)
+			logrus.Infof("No cached layer found for cmd %s", command.String())
+			logrus.Debugf("Key missing was: %s", p.key)
+			continue
+		}
+		if cacheCmd := command.CacheCommand(p.img); cacheCmd != nil {
+			logrus.Infof("Using caching version of cmd: %s", command.String())
+			s.cmds[p.index] = cacheCmd
 		}
 	}
 	return nil
 }
 
-func (s *stageBuilder) build() error {
-	// Set the initial cache key to be the base image digest, the build args and the SrcContext.
-	var compositeKey *CompositeCache
+// initialCompositeKey returns the key that the keys of the stage's commands
+// extend: the key of the earlier stage it starts from, or else the digest of
+// its base image.
+func (s *stageBuilder) initialCompositeKey() *CompositeCache {
 	if cacheKey, ok := s.digestToCacheKey[s.baseImageDigest]; ok {
-		compositeKey = NewCompositeCache(cacheKey)
-	} else {
-		compositeKey = NewCompositeCache(s.baseImageDigest)
+		return NewCompositeCache(cacheKey)
 	}
+	return NewCompositeCache(platformKey(s.baseImageDigest, s.opts.CustomPlatform)...)
+}
+
+func (s *stageBuilder) build() error {
+	compositeKey := s.initialCompositeKey()
 
 	// Apply optimizations to the instructions.
 	if err := s.optimize(*compositeKey, s.cf.Config); err != nil {
@@ -402,7 +468,7 @@ func (s *stageBuilder) build() error {
 				return err
 			}
 			// Computed now: executing the command can change the config and args.
-			layerKey, err = s.cacheKey(command, files, *compositeKey, s.args, s.cf.Config.Env)
+			layerKey, err = s.cacheKey(command, files, *compositeKey, s.args, &s.cf.Config)
 			if err != nil {
 				return fmt.Errorf("failed to hash cache key: %w", err)
 			}
@@ -431,6 +497,13 @@ func (s *stageBuilder) build() error {
 			return fmt.Errorf("failed to execute command: %w", err)
 		}
 		files = command.FilesToSnapshot()
+		if isCacheCommand && initSnapshotTaken {
+			// A cached layer after a built one: its files are already in
+			// the image, so the next snapshot must not add them again.
+			if err := s.snapshotter.Absorb(files); err != nil {
+				return fmt.Errorf("failed to record cached layer: %w", err)
+			}
+		}
 		timing.DefaultRun.Stop(t)
 
 		if !s.shouldTakeSnapshot(index, command.MetadataOnly()) && !s.opts.ForceBuildMetadata {
@@ -470,6 +543,11 @@ func (s *stageBuilder) build() error {
 
 	if err := cacheGroup.Wait(); err != nil {
 		logrus.Warnf("Error uploading layer to cache: %s", err)
+	}
+	if s.prefetcher != nil {
+		if err := s.prefetcher.Close(); err != nil {
+			logrus.Warnf("Removing prefetched cache layers: %s", err)
+		}
 	}
 
 	return nil
@@ -818,6 +896,14 @@ func DoBuild(opts *config.KanikoOptions) (v1.Image, error) {
 			return nil, err
 		}
 		args = sb.args
+		dstDir := filepath.Join(config.KanikoDir, strconv.Itoa(index))
+		reused, err := sb.reuseCachedStage(crossStageDependencies[index], dstDir)
+		if err != nil {
+			return nil, fmt.Errorf("looking up cached files of stage %d: %w", index, err)
+		}
+		if reused {
+			continue
+		}
 		if err := sb.build(); err != nil {
 			return nil, fmt.Errorf("error building stage: %w", err)
 		}
@@ -884,7 +970,6 @@ func DoBuild(opts *config.KanikoOptions) (v1.Image, error) {
 		if err != nil {
 			return nil, err
 		}
-		dstDir := filepath.Join(config.KanikoDir, strconv.Itoa(index))
 		if err := os.MkdirAll(dstDir, 0644); err != nil {
 			return nil, fmt.Errorf("to create workspace for stage %s: %w", stageIdxToDigest[strconv.Itoa(index)], err)
 		}
@@ -893,6 +978,9 @@ func DoBuild(opts *config.KanikoOptions) (v1.Image, error) {
 			if err := util.CopyFileOrSymlink(p, dstDir, config.RootDir); err != nil {
 				return nil, fmt.Errorf("could not save file: %w", err)
 			}
+		}
+		if err := sb.pushStageFiles(crossStageDependencies[index], dstDir); err != nil {
+			logrus.Warnf("Error pushing files of stage %d to cache: %v", index, err)
 		}
 
 		// Delete the filesystem

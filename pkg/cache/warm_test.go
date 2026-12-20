@@ -86,6 +86,7 @@ func Test_Warmer_Warm_in_cache_not_expired(t *testing.T) {
 	}
 }
 
+// An expired image is downloaded again, so that the cache entry is renewed.
 func Test_Warmer_Warm_in_cache_expired(t *testing.T) {
 	tarBuf := new(bytes.Buffer)
 	manifestBuf := new(bytes.Buffer)
@@ -103,14 +104,12 @@ func Test_Warmer_Warm_in_cache_expired(t *testing.T) {
 
 	opts := &config.WarmerOptions{}
 
-	_, err := cw.Warm(image, opts)
-	if !IsAlreadyCached(err) {
-		t.Errorf("expected error to be already cached err but was %v", err)
-		t.FailNow()
+	if _, err := cw.Warm(image, opts); err != nil {
+		t.Fatalf("expected the expired image to be warmed again, got %v", err)
 	}
 
-	if len(tarBuf.Bytes()) != 0 {
-		t.Errorf("expected nothing to be written")
+	if len(tarBuf.Bytes()) == 0 {
+		t.Errorf("expected the image to be written")
 	}
 }
 

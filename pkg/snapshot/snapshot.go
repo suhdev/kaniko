@@ -129,6 +129,39 @@ func (s *Snapshotter) TakeSnapshot(files []string, shdCheckDelete bool, forceBui
 	return f.Name(), nil
 }
 
+// Absorb records files that were written outside of a snapshot, such as the
+// contents of a cached layer that was extracted after the snapshotter was
+// initialized, so that the next snapshot does not add them again. Paths that
+// no longer exist were deleted by that layer.
+func (s *Snapshotter) Absorb(files []string) error {
+	s.l.Snapshot()
+	toAdd := map[string]struct{}{}
+	for _, f := range files {
+		if util.CheckIgnoreList(f) {
+			continue
+		}
+		if _, err := os.Lstat(f); err != nil {
+			if !os.IsNotExist(err) {
+				return err
+			}
+			if err := s.l.AddDelete(f); err != nil {
+				return fmt.Errorf("Unable to whiteout file %s in layered map: %w", f, err)
+			}
+			continue
+		}
+		addWithParents(toAdd, f)
+	}
+	paths := make([]string, 0, len(toAdd))
+	for p := range toAdd {
+		paths = append(paths, p)
+	}
+	if err := s.addAll(paths); err != nil {
+		return err
+	}
+	s.settle()
+	return nil
+}
+
 // TakeSnapshotFS takes a snapshot of the filesystem, avoiding directories in the ignorelist, and creates
 // a tarball of the changed files.
 func (s *Snapshotter) TakeSnapshotFS() (string, error) {

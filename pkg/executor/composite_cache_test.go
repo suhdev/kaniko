@@ -60,9 +60,17 @@ func Test_CompositeCache_Hash(t *testing.T) {
 		t.Errorf("expected error to be nil but was %v", err)
 	}
 
-	expectedHash := "b4fd5a11af812a11a79d794007c842794cc668c8e7ebaba6d1e6d021b8e06c71"
+	expectedHash := "d99bf6c3ece61f243f146a174fdd32c78970ca9930da9c0d0ce6db67e3e0ba93"
 	if h != expectedHash {
 		t.Errorf("expected result to equal %v but was %v", expectedHash, h)
+	}
+}
+
+func Test_CompositeCache_Hash_KeyBoundaries(t *testing.T) {
+	h1, _ := NewCompositeCache("a-b", "c").Hash()
+	h2, _ := NewCompositeCache("a", "b-c").Hash()
+	if h1 == h2 {
+		t.Errorf("keys that join to the same string must hash differently")
 	}
 }
 
