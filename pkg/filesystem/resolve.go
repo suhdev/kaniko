@@ -67,12 +67,11 @@ func ResolvePaths(paths []string, wl []util.IgnoreListEntry) (pathsToAdd []strin
 		// link
 		evaled, e = filepath.EvalSymlinks(f)
 		if e != nil {
-			if !os.IsNotExist(e) {
-				logrus.Errorf("Couldn't eval %s with link %s", f, link)
-				return
-			}
-
-			logrus.Tracef("Symlink path %s, target does not exist", f)
+			// The target does not exist or cannot be resolved (a
+			// component is not a directory, or the links form a loop).
+			// The link itself is still part of the layer; returning
+			// here used to silently drop every remaining path.
+			logrus.Tracef("Symlink path %s cannot be resolved: %v", f, e)
 			continue
 		}
 		if f != evaled {

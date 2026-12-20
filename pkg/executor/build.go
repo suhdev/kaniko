@@ -106,11 +106,11 @@ func newStageBuilder(args *dockerfile.BuildArgs, opts *config.KanikoOptions, sta
 		return nil, fmt.Errorf("failed to initialize ignore list: %w", err)
 	}
 
-	hasher, err := getHasher(opts.SnapshotMode)
+	snapshotMode, err := getSnapshotMode(opts.SnapshotMode)
 	if err != nil {
 		return nil, err
 	}
-	l := snapshot.NewLayeredMap(hasher)
+	l := snapshot.NewLayeredMap(snapshotMode)
 	snapshotter := snapshot.NewSnapshotter(l, config.RootDir)
 
 	digest, err := sourceImage.Digest()
@@ -1069,18 +1069,12 @@ func saveStageAsTarball(path string, image v1.Image) error {
 	return tarball.WriteToFile(tarPath, destRef, image)
 }
 
-func getHasher(snapshotMode string) (func(string) (string, error), error) {
-	switch snapshotMode {
-	case constants.SnapshotModeTime:
-		logrus.Info("Only file modification time will be considered when snapshotting")
-		return util.MtimeHasher(), nil
-	case constants.SnapshotModeFull:
-		return util.Hasher(), nil
-	case constants.SnapshotModeRedo:
-		return util.RedoHasher(), nil
-	default:
-		return nil, fmt.Errorf("%s is not a valid snapshot mode", snapshotMode)
+func getSnapshotMode(snapshotMode string) (snapshot.Mode, error) {
+	mode, err := snapshot.ParseMode(snapshotMode)
+	if err == nil && mode == snapshot.ModeTime {
+		logrus.Info("Only file modification and change times will be considered when snapshotting")
 	}
+	return mode, err
 }
 
 func resolveOnBuild(stage *config.KanikoStage, config *v1.Config, stageNameToIdx map[string]string) error {

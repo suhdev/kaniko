@@ -23,6 +23,7 @@ import (
 
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
 	"github.com/sirupsen/logrus"
+	"github.com/suhdev/kaniko/pkg/util"
 )
 
 // secretID returns the id of a secret mount. Like BuildKit, it falls back to
@@ -89,7 +90,7 @@ func chownChmod(path string, m *instructions.Mount, defaultMode os.FileMode) err
 	if m.GID != nil {
 		gid = int(*m.GID)
 	}
-	if err := os.Lchown(path, uid, gid); err != nil {
+	if err := util.Lchown(path, uid, gid); err != nil {
 		return err
 	}
 	mode := defaultMode

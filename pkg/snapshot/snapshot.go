@@ -31,6 +31,7 @@ import (
 	"github.com/suhdev/kaniko/pkg/util"
 
 	"github.com/sirupsen/logrus"
+	"golang.org/x/sync/errgroup"
 	"golang.org/x/sys/unix"
 )
 
@@ -52,8 +53,17 @@ func NewSnapshotter(l *LayeredMap, d string) *Snapshotter {
 // Init initializes a new snapshotter
 func (s *Snapshotter) Init() error {
 	logrus.Info("Initializing snapshotter ...")
+	s.l.skipContent = true
+	defer func() { s.l.skipContent = false }()
 	_, _, err := s.scanFullFilesystem()
 	return err
+}
+
+// settle waits until the filesystem clock has moved past every timestamp
+// recorded since the last call, so that a file changed by the next command
+// always gets a ctime different from the one recorded for it.
+func (s *Snapshotter) settle() {
+	waitForTimestampTick(s.l.takeMaxTime(), s.getSnashotPathPrefix())
 }
 
 // Key returns a string based on the current state of the file system
@@ -87,10 +97,8 @@ func (s *Snapshotter) TakeSnapshot(files []string, shdCheckDelete bool, forceBui
 	logrus.Debugf("Adding to layer: %v", filesToAdd)
 
 	// Add files to current layer.
-	for _, file := range filesToAdd {
-		if err := s.l.Add(file); err != nil {
-			return "", fmt.Errorf("Unable to add file %s to layered map: %w", file, err)
-		}
+	if err := s.addAll(filesToAdd); err != nil {
+		return "", err
 	}
 
 	// Get whiteout paths
@@ -117,6 +125,7 @@ func (s *Snapshotter) TakeSnapshot(files []string, shdCheckDelete bool, forceBui
 	if err := writeToTar(t, filesToAdd, filesToWhiteout); err != nil {
 		return "", err
 	}
+	s.settle()
 	return f.Name(), nil
 }
 
@@ -173,32 +182,42 @@ func (s *Snapshotter) scanFullFilesystem() ([]string, []string, error) {
 
 	s.l.Snapshot()
 
-	logrus.Debugf("Current image filesystem: %v", s.l.currentImage)
-
 	changedPaths, deletedPaths := util.WalkFS(s.directory, s.l.GetCurrentPaths(), s.l.CheckFileChange)
 	timer := timing.Start("Resolving Paths")
 
-	filesToAdd := []string{}
-	resolvedFiles, err := filesystem.ResolvePaths(changedPaths, s.ignorelist)
+	// The walk does not follow symlinks and skips ignored paths, so only
+	// symlinks need the (expensive) resolution of their targets; every
+	// other changed path is added with its parent directories.
+	var links []string
+	toAdd := map[string]struct{}{}
+	for _, path := range changedPaths {
+		if s.l.isSymlink(path) {
+			links = append(links, path)
+		} else {
+			addWithParents(toAdd, path)
+		}
+	}
+	resolvedLinks, err := filesystem.ResolvePaths(links, s.ignorelist)
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, path := range resolvedFiles {
+	for _, path := range resolvedLinks {
 		if util.CheckIgnoreList(path) {
 			logrus.Debugf("Not adding %s to layer, as it's ignored", path)
 			continue
 		}
+		addWithParents(toAdd, path)
+	}
+	filesToAdd := make([]string, 0, len(toAdd))
+	for path := range toAdd {
 		filesToAdd = append(filesToAdd, path)
 	}
 
 	logrus.Debugf("Adding to layer: %v", filesToAdd)
 	logrus.Debugf("Deleting in layer: %v", deletedPaths)
 
-	// Add files to the layered map
-	for _, file := range filesToAdd {
-		if err := s.l.Add(file); err != nil {
-			return nil, nil, fmt.Errorf("Unable to add file %s to layered map: %w", file, err)
-		}
+	if err := s.addAll(filesToAdd); err != nil {
+		return nil, nil, err
 	}
 	for file := range deletedPaths {
 		if err := s.l.AddDelete(file); err != nil {
@@ -212,6 +231,7 @@ func (s *Snapshotter) scanFullFilesystem() ([]string, []string, error) {
 	sort.Strings(filesToAdd)
 	sort.Strings(filesToWhiteout)
 
+	s.settle()
 	return filesToAdd, filesToWhiteout, nil
 }
 
@@ -313,4 +333,34 @@ func filesWithLinks(path string) ([]string, error) {
 		return []string{path}, nil //nolint:nilerr
 	}
 	return []string{path, link}, nil
+}
+
+// addWithParents adds path and its parent directories, up to the root
+// directory, to set.
+func addWithParents(set map[string]struct{}, path string) {
+	root := filepath.Clean(config.RootDir)
+	for path = filepath.Clean(path); ; path = filepath.Dir(path) {
+		if _, ok := set[path]; ok {
+			return
+		}
+		set[path] = struct{}{}
+		if path == root || path == "/" || path == "." {
+			return
+		}
+	}
+}
+
+// addAll records files in the layered map, hashing them concurrently.
+func (s *Snapshotter) addAll(files []string) error {
+	var g errgroup.Group
+	g.SetLimit(max(runtime.GOMAXPROCS(0), 2))
+	for _, file := range files {
+		g.Go(func() error {
+			if err := s.l.Add(file); err != nil {
+				return fmt.Errorf("Unable to add file %s to layered map: %w", file, err)
+			}
+			return nil
+		})
+	}
+	return g.Wait()
 }

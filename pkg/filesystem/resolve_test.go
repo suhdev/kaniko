@@ -127,7 +127,9 @@ func Test_ResolvePaths(t *testing.T) {
 
 					target := filepath.Join(dir, "target", f)
 
-					if util.IsInProvidedIgnoreList(target, wl) {
+					// Resolved symlink targets are checked against
+					// the ignore list including its prefixes.
+					if util.CheckCleanedPathAgainstProvidedIgnoreList(target, wl) {
 						t.Logf("skipping %s", target)
 						continue
 					}

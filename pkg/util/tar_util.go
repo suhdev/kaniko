@@ -33,12 +33,11 @@ import (
 	"github.com/moby/go-archive/compression"
 	"github.com/sirupsen/logrus"
 	"github.com/suhdev/kaniko/pkg/config"
-	"golang.org/x/sys/unix"
 )
 
 // Tar knows how to write files to a tar file.
 type Tar struct {
-	hardlinks map[uint64]string
+	hardlinks map[hardlinkKey]string
 	w         *tar.Writer
 }
 
@@ -47,7 +46,7 @@ func NewTar(f io.Writer) Tar {
 	w := tar.NewWriter(f)
 	return Tar{
 		w:         w,
-		hardlinks: map[uint64]string{},
+		hardlinks: map[hardlinkKey]string{},
 	}
 }
 
@@ -98,19 +97,14 @@ func (t *Tar) AddFileToTar(p string) error {
 	if err != nil {
 		return err
 	}
-	err = readSecurityXattrToTarHeader(p, hdr)
+	err = readXattrsToTarHeader(p, hdr)
 	if err != nil {
 		return err
 	}
 
-	if p == config.RootDir {
-		// allow entry for / to preserve permission changes etc. (currently ignored anyway by Docker runtime)
-		hdr.Name = "/"
-	} else {
-		// Docker uses no leading / in the tarball
-		hdr.Name = strings.TrimPrefix(p, config.RootDir)
-		hdr.Name = strings.TrimLeft(hdr.Name, "/")
-	}
+	// Docker uses no leading / in the tarball. An entry for / is kept to
+	// preserve permission changes (currently ignored by the Docker runtime).
+	hdr.Name = tarName(p)
 	if hdr.Typeflag == tar.TypeDir && !strings.HasSuffix(hdr.Name, "/") {
 		hdr.Name = hdr.Name + "/"
 	}
@@ -151,67 +145,12 @@ const (
 	paxXattrPrefix = "SCHILY.xattr."
 )
 
-// writeSecurityXattrToTarFile writes security.capability
-// xattrs from a tar header to filesystem
-func writeSecurityXattrToTarFile(path string, hdr *tar.Header) error {
-	if capability, ok := hdr.PAXRecords[paxXattrPrefix+securityCapabilityXattr]; ok {
-		err := unix.Lsetxattr(path, securityCapabilityXattr, []byte(capability), 0)
-		if err != nil && !errors.Is(err, syscall.EOPNOTSUPP) {
-			return fmt.Errorf("failed to write %q attribute to %q: %w", securityCapabilityXattr, path, err)
-		}
-	}
-	return nil
-}
-
-// lgetxattr retrieves the value of the extended attribute identified by attr
-// on path without following symlinks. It returns a nil slice and nil error if
-// the attribute is not set.
-func lgetxattr(path string, attr string) ([]byte, error) {
-	// Start with a 128 byte buffer, which is enough for security.capability,
-	// and grow it if the kernel reports that the value is larger.
-	dest := make([]byte, 128)
-	sz, err := unix.Lgetxattr(path, attr, dest)
-	for errors.Is(err, unix.ERANGE) {
-		// Ask the kernel for the actual size, then retry.
-		sz, err = unix.Lgetxattr(path, attr, nil)
-		if err != nil {
-			break
-		}
-		dest = make([]byte, sz)
-		sz, err = unix.Lgetxattr(path, attr, dest)
-	}
-	if errors.Is(err, unix.ENODATA) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return dest[:sz], nil
-}
-
-// readSecurityXattrToTarHeader reads security.capability
-// xattrs from filesystem to a tar header
-func readSecurityXattrToTarHeader(path string, hdr *tar.Header) error {
-	capability, err := lgetxattr(path, securityCapabilityXattr)
-	if err != nil && !errors.Is(err, syscall.EOPNOTSUPP) {
-		return fmt.Errorf("failed to read %q attribute from %q: %w", securityCapabilityXattr, path, err)
-	}
-	if capability != nil {
-		if hdr.PAXRecords == nil {
-			hdr.PAXRecords = make(map[string]string)
-		}
-		hdr.PAXRecords[paxXattrPrefix+securityCapabilityXattr] = string(capability)
-	}
-	return nil
-}
-
 func (t *Tar) Whiteout(p string) error {
 	dir := filepath.Dir(p)
 	name := archive.WhiteoutPrefix + filepath.Base(p)
 
 	th := &tar.Header{
-		// Docker uses no leading / in the tarball
-		Name: strings.TrimLeft(filepath.Join(dir, name), "/"),
+		Name: tarName(filepath.Join(dir, name)),
 		Size: 0,
 	}
 	if err := t.w.WriteHeader(th); err != nil {
@@ -223,23 +162,27 @@ func (t *Tar) Whiteout(p string) error {
 
 // Returns true if path is hardlink, and the link destination
 func (t *Tar) checkHardlink(p string, i os.FileInfo) (bool, string) {
-	hardlink := false
-	linkDst := ""
 	stat := getSyscallStatT(i)
-	if stat != nil {
-		nlinks := stat.Nlink
-		if nlinks > 1 {
-			inode := stat.Ino
-			if original, exists := t.hardlinks[inode]; exists && original != p {
-				hardlink = true
-				logrus.Debugf("%s inode exists in hardlinks map, linking to %s", p, original)
-				linkDst = original
-			} else {
-				t.hardlinks[inode] = p
-			}
-		}
+	if stat == nil || stat.Nlink <= 1 || i.IsDir() {
+		return false, ""
 	}
-	return hardlink, linkDst
+	key := hardlinkKey{dev: uint64(stat.Dev), ino: stat.Ino} //nolint:unconvert // Dev is uint32 on some platforms
+	if original, exists := t.hardlinks[key]; exists && original != tarName(p) {
+		logrus.Debugf("%s inode exists in hardlinks map, linking to %s", p, original)
+		return true, original
+	}
+	t.hardlinks[key] = tarName(p)
+	return false, ""
+}
+
+// tarName returns the name of path in a layer tarball: relative to the root
+// directory and without a leading slash, as Docker writes it.
+func tarName(p string) string {
+	if p == config.RootDir {
+		return "/"
+	}
+	name := strings.TrimPrefix(p, config.RootDir)
+	return strings.TrimLeft(name, "/")
 }
 
 func getSyscallStatT(i os.FileInfo) *syscall.Stat_t {
@@ -340,4 +283,10 @@ func UnpackCompressedTar(path, dir string) error {
 	defer gzr.Close()
 	_, err = UnTar(gzr, dir)
 	return err
+}
+
+// hardlinkKey identifies an inode.
+type hardlinkKey struct {
+	dev uint64
+	ino uint64
 }

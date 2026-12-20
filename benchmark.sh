@@ -14,9 +14,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-set -ex
-script_name=$0
-script_full_path=$(dirname "$0")
-export BENCHMARK=true
-export IMAGE_REPO="gcr.io/kaniko-test/benchmarks"
-./${script_full_path}/integration-test.sh
+set -e
+# Snapshot benchmark: time and peak RSS of each snapshot phase on a synthetic
+# corpus. Needs only Go. See hack/benchmark/snapshot.
+make -C "$(dirname "$0")" benchmark-snapshot
+
+# End-to-end build benchmark (integration/benchmark_fs) against the local
+# registry the integration suite starts. Needs Docker.
+if [ "${E2E:-false}" = "true" ]; then
+  BENCHMARK=true "$(dirname "$0")/scripts/integration-test.sh" -run TestSnapshotBenchmark
+fi

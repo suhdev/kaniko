@@ -154,7 +154,6 @@ _If you are interested in contributing to kaniko, see
   - [Comparison with Other Tools](#comparison-with-other-tools)
   - [Contributing](#contributing)
   - [Limitations](#limitations)
-    - [mtime and snapshotting](#mtime-and-snapshotting)
   - [References](#references)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
@@ -1515,16 +1514,25 @@ default all stages, even the unnecessary ones until it reaches the target stage
 You can set the `--snapshot-mode=<full (default), redo, time>` flag to set how
 kaniko will snapshot the filesystem.
 
-- If `--snapshot-mode=full` is set, the full file contents and metadata are
-  considered when snapshotting. This is the least performant option, but also
-  the most robust.
+All modes detect every change. Besides the modification time, kaniko compares
+each file's inode change time (ctime), which the kernel updates on every
+write, `chmod`, `chown`, xattr change or rename and which cannot be set from
+user space, so changes are found even when a tool restores the original mtime
+(`cp -p`, `tar`, `SOURCE_DATE_EPOCH`). After every snapshot kaniko waits for
+the filesystem clock to tick, so a file changed by the next command can never
+keep the timestamps that were recorded for it. Snapshots are taken by walking
+the filesystem in parallel, and file contents are only read when they are
+needed.
 
-- If `--snapshot-mode=redo` is set, the file mtime, size, mode, owner uid and
-  gid will be considered when snapshotting. This may be up to 50% faster than
-  "full", particularly if your project has a large number files.
+- `--snapshot-mode=full` additionally compares the contents, symlink target
+  and extended attributes of files whose only difference is the ctime or the
+  inode, so that no-op changes (such as `chmod` to the same mode, or rewriting
+  a file with identical bytes and mtime) are left out of the layer.
+- `--snapshot-mode=redo` compares the mtime, ctime, inode, size, mode, owner
+  uid and gid.
+- `--snapshot-mode=time` compares the mtime, ctime and inode.
 
-- If `--snapshot-mode=time` is set, only file mtime will be considered when
-  snapshotting (see [limitations related to mtime](#mtime-and-snapshotting)).
+Snapshotting only uses SHA-256, so kaniko works with `GODEBUG=fips140=only`.
 
 #### Flag `--tar-path`
 
@@ -1861,26 +1869,6 @@ To contribute to kaniko, see [DEVELOPMENT.md](DEVELOPMENT.md) and
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Limitations
-
-### mtime and snapshotting
-
-When taking a snapshot, kaniko's hashing algorithms include (or in the case of
-[`--snapshot-mode=time`](#--snapshotmode), only use) a file's
-[`mtime`](https://en.wikipedia.org/wiki/Inode#POSIX_inode_description) to
-determine if the file has changed. Unfortunately, there is a delay between when
-changes to a file are made and when the `mtime` is updated. This means:
-
-- With the time-only snapshot mode (`--snapshot-mode=time`), kaniko may miss
-  changes introduced by `RUN` commands entirely.
-- With the default snapshot mode (`--snapshot-mode=full`), whether or not kaniko
-  will add a layer in the case where a `RUN` command modifies a file **but the
-  contents do not** change is theoretically non-deterministic. This _does not
-  affect the contents_ which will still be correct, but it does affect the
-  number of layers.
-
-_Note that these issues are currently theoretical only. If you see this issue
-occur, please
-[open an issue](https://github.com/suhdev/kaniko/issues)._
 
 ### Dockerfile commands `--chown` support
 Kaniko currently supports `COPY --chown` and `ADD --chown` Dockerfile command. It does not support `RUN --chown`.

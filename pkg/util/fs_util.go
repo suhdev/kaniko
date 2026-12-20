@@ -32,6 +32,7 @@ import (
 	"syscall"
 	"time"
 
+	securejoin "github.com/cyphar/filepath-securejoin"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/moby/go-archive"
 	"github.com/moby/patternmatcher"
@@ -165,39 +166,62 @@ func GetFSFromLayers(root string, layers []v1.Layer, opts ...FSOpt) ([]string, e
 
 	extractedFiles := []string{}
 	for i, l := range layers {
-		if mediaType, err := l.MediaType(); err == nil {
-			logrus.Tracef("Extracting layer %d of media type %s", i, mediaType)
-		} else {
-			logrus.Tracef("Extracting layer %d", i)
-		}
-
-		r, err := l.Uncompressed()
+		files, err := extractLayer(root, i, l, cfg)
 		if err != nil {
 			return nil, err
 		}
-		defer r.Close()
+		extractedFiles = append(extractedFiles, files...)
+	}
+	return extractedFiles, nil
+}
 
-		tr := tar.NewReader(r)
-		for {
-			hdr, err := tr.Next()
-			if errors.Is(err, io.EOF) {
-				break
-			}
+// extractLayer applies a single layer to root. The layer reader is closed
+// before returning: go-containerregistry limits how many blobs can be open at
+// once, so keeping every layer open until all of them are extracted deadlocks
+// on images with many layers.
+func extractLayer(root string, i int, l v1.Layer, cfg *FSConfig) ([]string, error) {
+	if mediaType, err := l.MediaType(); err == nil {
+		logrus.Tracef("Extracting layer %d of media type %s", i, mediaType)
+	} else {
+		logrus.Tracef("Extracting layer %d", i)
+	}
 
-			if err != nil {
-				return nil, fmt.Errorf("error reading tar %d: %w", i, err)
-			}
+	r, err := l.Uncompressed()
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
 
-			cleanedName := filepath.Clean(hdr.Name)
-			path := filepath.Join(root, cleanedName)
-			base := filepath.Base(path)
-			dir := filepath.Dir(path)
+	var extractedFiles []string
+	// Paths written by this layer. An opaque whiteout only hides what lower
+	// layers put in a directory, not entries of the same layer.
+	inLayer := layerPaths{}
 
-			if strings.HasPrefix(base, archive.WhiteoutPrefix) {
-				logrus.Tracef("Whiting out %s", path)
+	tr := tar.NewReader(r)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("error reading tar %d: %w", i, err)
+		}
 
+		cleanedName := filepath.Clean(hdr.Name)
+		path := filepath.Join(root, cleanedName)
+		base := filepath.Base(path)
+		dir := filepath.Dir(path)
+
+		if strings.HasPrefix(base, archive.WhiteoutPrefix) {
+			if base == archive.WhiteoutOpaqueDir {
+				logrus.Tracef("Opaque whiteout of %s", dir)
+				if err := removeLowerLayerChildren(root, dir, inLayer); err != nil {
+					return nil, fmt.Errorf("applying opaque whiteout %s: %w", hdr.Name, err)
+				}
+			} else {
 				name := strings.TrimPrefix(base, archive.WhiteoutPrefix)
 				path := filepath.Join(dir, name)
+				logrus.Tracef("Whiting out %s", path)
 
 				if CheckCleanedPathAgainstIgnoreList(path) {
 					logrus.Tracef("Not deleting %s, as it's ignored", path)
@@ -207,26 +231,97 @@ func GetFSFromLayers(root string, layers []v1.Layer, opts ...FSOpt) ([]string, e
 					logrus.Tracef("Not deleting %s, as it contains a ignored path", path)
 					continue
 				}
-
-				if err := os.RemoveAll(path); err != nil {
+				resolved, err := resolveParentInRoot(root, path)
+				if err != nil {
+					return nil, err
+				}
+				if err := os.RemoveAll(resolved); err != nil {
 					return nil, fmt.Errorf("removing whiteout %s: %w", hdr.Name, err)
 				}
-
-				if !cfg.includeWhiteout {
-					logrus.Trace("Not including whiteout files")
-					continue
-				}
-
 			}
 
-			if err := cfg.extractFunc(root, hdr, cleanedName, tr); err != nil {
-				return nil, err
+			if !cfg.includeWhiteout {
+				logrus.Trace("Not including whiteout files")
+				continue
 			}
-
-			extractedFiles = append(extractedFiles, filepath.Join(root, cleanedName))
 		}
+
+		if err := cfg.extractFunc(root, hdr, cleanedName, tr); err != nil {
+			return nil, err
+		}
+
+		inLayer.add(root, path)
+		extractedFiles = append(extractedFiles, path)
 	}
 	return extractedFiles, nil
+}
+
+// removeLowerLayerChildren implements an opaque whiteout: it deletes every
+// child of dir except ignored paths and paths the current layer has already
+// written.
+func removeLowerLayerChildren(root, dir string, keep layerPaths) error {
+	resolved, err := resolveParentInRoot(root, dir)
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(resolved)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		child := filepath.Join(dir, e.Name())
+		if _, ok := keep[child]; ok {
+			if e.IsDir() {
+				if err := removeLowerLayerChildren(root, child, keep); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if CheckCleanedPathAgainstIgnoreList(child) || childDirInIgnoreList(child) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(resolved, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// layerPaths holds the paths extracted from the current layer together with
+// all of their parent directories.
+type layerPaths map[string]struct{}
+
+func (p layerPaths) add(root, path string) {
+	for path != root && path != "/" && path != "." {
+		if _, ok := p[path]; ok {
+			return
+		}
+		p[path] = struct{}{}
+		path = filepath.Dir(path)
+	}
+}
+
+// resolveParentInRoot resolves symlinks in the parent directories of path as
+// if root were the filesystem root, so that a symlinked directory in an image
+// (for example /lib -> /usr/lib) is followed without ever leaving root. The
+// last path element is not resolved. path must be root or inside root.
+func resolveParentInRoot(root, path string) (string, error) {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return "", err
+	}
+	if rel == "." || filepath.Dir(rel) == "." {
+		return path, nil
+	}
+	dir, err := securejoin.SecureJoin(root, filepath.Dir(rel))
+	if err != nil {
+		return "", fmt.Errorf("resolving %s in %s: %w", path, root, err)
+	}
+	return filepath.Join(dir, filepath.Base(rel)), nil
 }
 
 // DeleteFilesystem deletes the extracted image file system
@@ -301,8 +396,6 @@ func UnTar(r io.Reader, dest string) ([]string, error) {
 
 func ExtractFile(dest string, hdr *tar.Header, cleanedName string, tr io.Reader) error {
 	path := filepath.Join(dest, cleanedName)
-	base := filepath.Base(path)
-	dir := filepath.Dir(path)
 	mode := hdr.FileInfo().Mode()
 	uid := hdr.Uid
 	gid := hdr.Gid
@@ -316,6 +409,21 @@ func ExtractFile(dest string, hdr *tar.Header, cleanedName string, tr io.Reader)
 		logrus.Debugf("Not adding %s because it is ignored", path)
 		return nil
 	}
+
+	// Follow symlinked parent directories (for example /lib -> /usr/lib on
+	// merged-/usr distributions) inside dest instead of on the host, and
+	// never write through a symlink into an ignored path such as /kaniko.
+	if resolved, err := resolveParentInRoot(dest, path); err != nil {
+		return err
+	} else if resolved != path {
+		if rabs, err := filepath.Abs(resolved); err == nil && CheckCleanedPathAgainstIgnoreList(rabs) && !checkIgnoreListRoot(dest) {
+			logrus.Debugf("Not adding %s because it resolves to the ignored path %s", path, resolved)
+			return nil
+		}
+		path = resolved
+	}
+	base := filepath.Base(path)
+	dir := filepath.Dir(path)
 	switch hdr.Typeflag {
 	case tar.TypeReg:
 		logrus.Tracef("Creating file %s", path)
@@ -352,7 +460,7 @@ func ExtractFile(dest string, hdr *tar.Header, cleanedName string, tr io.Reader)
 			return err
 		}
 
-		if err = writeSecurityXattrToTarFile(path, hdr); err != nil {
+		if err = writeXattrsFromTarHeader(path, hdr); err != nil {
 			return err
 		}
 
@@ -363,17 +471,56 @@ func ExtractFile(dest string, hdr *tar.Header, cleanedName string, tr io.Reader)
 		currFile.Close()
 	case tar.TypeDir:
 		logrus.Tracef("Creating dir %s", path)
+		// A symlink (even one pointing to a directory) or any other
+		// non-directory is replaced, as Docker does; MkdirAll would
+		// follow the symlink and write the layer's content through it.
+		if fi, err := os.Lstat(path); err == nil && !fi.IsDir() {
+			if err := os.Remove(path); err != nil {
+				return fmt.Errorf("error removing %s to make way for new directory: %w", path, err)
+			}
+		}
 		if err := MkdirAllWithPermissions(path, mode, int64(uid), int64(gid)); err != nil {
+			return err
+		}
+		if err := writeXattrsFromTarHeader(path, hdr); err != nil {
+			return err
+		}
+
+	case tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
+		logrus.Tracef("Creating special file %s", path)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		if FilepathExists(path) {
+			if err := os.RemoveAll(path); err != nil {
+				return fmt.Errorf("error removing %s to make way for special file: %w", hdr.Name, err)
+			}
+		}
+		created, err := mknod(path, hdr)
+		if err != nil {
+			return err
+		}
+		if !created {
+			return nil
+		}
+		if err := setFilePermissions(path, mode, uid, gid); err != nil {
+			return err
+		}
+		if err := writeXattrsFromTarHeader(path, hdr); err != nil {
+			return err
+		}
+		if err := setFileTimes(path, hdr.AccessTime, hdr.ModTime); err != nil {
 			return err
 		}
 
 	case tar.TypeLink:
 		logrus.Tracef("Link from %s to %s", hdr.Linkname, path)
-		abs, err := filepath.Abs(hdr.Linkname)
+		// Hardlink targets are relative to the root of the archive.
+		abs, err := filepath.Abs(filepath.Join(dest, filepath.Clean("/"+hdr.Linkname)))
 		if err != nil {
 			return err
 		}
-		if CheckCleanedPathAgainstIgnoreList(abs) {
+		if CheckCleanedPathAgainstIgnoreList(abs) && !checkIgnoreListRoot(dest) {
 			logrus.Tracef("Skipping link from %s to %s because %s is ignored", hdr.Linkname, path, hdr.Linkname)
 			return nil
 		}
@@ -388,7 +535,10 @@ func ExtractFile(dest string, hdr *tar.Header, cleanedName string, tr io.Reader)
 				return fmt.Errorf("error removing %s to make way for new link: %w", hdr.Name, err)
 			}
 		}
-		link := filepath.Clean(filepath.Join(dest, hdr.Linkname))
+		link, err := resolveParentInRoot(dest, abs)
+		if err != nil {
+			return err
+		}
 		if err := os.Link(link, path); err != nil {
 			return err
 		}
@@ -429,7 +579,7 @@ func IsInIgnoreList(path string) bool {
 }
 
 func CheckCleanedPathAgainstProvidedIgnoreList(path string, wl []IgnoreListEntry) bool {
-	for _, wl := range ignorelist {
+	for _, wl := range wl {
 		if hasCleanedFilepathPrefix(path, wl.Path, wl.PrefixMatchOnly) {
 			return true
 		}
@@ -573,8 +723,8 @@ func resetFileOwnershipIfNotMatching(path string, newUID, newGID uint32) error {
 	if !ok {
 		return fmt.Errorf("can't convert fs.FileInfo of %v to linux syscall.Stat_t", path)
 	}
-	if stat.Uid != newUID && stat.Gid != newGID {
-		err = os.Chown(path, int(newUID), int(newGID))
+	if stat.Uid != newUID || stat.Gid != newGID {
+		err = Chown(path, int(newUID), int(newGID))
 		if err != nil {
 			return fmt.Errorf("reseting file ownership to root: %w", err)
 		}
@@ -888,7 +1038,7 @@ func MkdirAllWithPermissions(path string, mode os.FileMode, uid, gid int64) erro
 			uint64(math.MaxUint32),
 		)
 	}
-	if err := os.Chown(path, int(uid), int(gid)); err != nil {
+	if err := Chown(path, int(uid), int(gid)); err != nil {
 		return err
 	}
 	// In some cases, MkdirAll doesn't change the permissions, so run Chmod
@@ -897,7 +1047,7 @@ func MkdirAllWithPermissions(path string, mode os.FileMode, uid, gid int64) erro
 }
 
 func setFilePermissions(path string, mode os.FileMode, uid, gid int) error {
-	if err := os.Chown(path, uid, gid); err != nil {
+	if err := Chown(path, uid, gid); err != nil {
 		return err
 	}
 	// manually set permissions on file, since the default umask (022) will interfere
@@ -1048,7 +1198,7 @@ func CopyOwnership(src string, destDir string, root string) error {
 			return fmt.Errorf("reading ownership: %w", err)
 		}
 		stat := info.Sys().(*syscall.Stat_t)
-		return os.Chown(destPath, int(stat.Uid), int(stat.Gid))
+		return Chown(destPath, int(stat.Uid), int(stat.Gid))
 	})
 }
 
@@ -1076,7 +1226,7 @@ func createParentDirectory(path string, uid int, gid int) error {
 				}
 				if uid != DoNotChangeUID {
 					if gid != DoNotChangeGID {
-						if err := os.Chown(dir, uid, gid); err != nil {
+						if err := Chown(dir, uid, gid); err != nil {
 							logrus.Warnf("Unable to chown %s to %d:%d: %v", dir, uid, gid, err)
 						}
 					} else {
@@ -1110,88 +1260,6 @@ func InitIgnoreList() error {
 	}
 
 	return nil
-}
-
-type walkFSResult struct {
-	filesAdded    []string
-	existingPaths map[string]struct{}
-}
-
-// WalkFS given a directory dir and list of existing files existingPaths,
-// returns a list of changed files determined by `changeFunc` and a list
-// of deleted files. Input existingPaths is changed inside this function and
-// returned as deleted files map.
-// It timesout after 90 mins which can be configured via setting an environment variable
-// SNAPSHOT_TIMEOUT in the kaniko pod definition.
-func WalkFS(
-	dir string,
-	existingPaths map[string]struct{},
-	changeFunc func(string) (bool, error),
-) ([]string, map[string]struct{}) {
-	timeOutStr := os.Getenv(snapshotTimeout)
-	if timeOutStr == "" {
-		logrus.Tracef("Environment '%s' not set. Using default snapshot timeout '%s'", snapshotTimeout, defaultTimeout)
-		timeOutStr = defaultTimeout
-	}
-	timeOut, err := time.ParseDuration(timeOutStr)
-	if err != nil {
-		logrus.Fatalf("Could not parse duration '%s'", timeOutStr)
-	}
-	timer := timing.Start("Walking filesystem with timeout")
-
-	ch := make(chan walkFSResult, 1)
-
-	go func() {
-		ch <- gowalkDir(dir, existingPaths, changeFunc)
-	}()
-
-	// Listen on our channel AND a timeout channel - which ever happens first.
-	select {
-	case res := <-ch:
-		timing.DefaultRun.Stop(timer)
-		return res.filesAdded, res.existingPaths
-	case <-time.After(timeOut):
-		timing.DefaultRun.Stop(timer)
-		logrus.Fatalf("Timed out snapshotting FS in %s", timeOutStr)
-		return nil, nil
-	}
-}
-
-func gowalkDir(dir string, existingPaths map[string]struct{}, changeFunc func(string) (bool, error)) walkFSResult {
-	foundPaths := make([]string, 0)
-	deletedFiles := existingPaths // Make a reference.
-
-	callback := func(path string, ent fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		logrus.Tracef("Analyzing path '%s'", path)
-
-		if IsInIgnoreList(path) {
-			if ent.IsDir() && IsDestDir(path) {
-				logrus.Tracef("Skipping paths under '%s', as it is an ignored directory", path)
-				return filepath.SkipDir
-			}
-			return nil
-		}
-
-		// File is existing on disk, remove it from deleted files.
-		delete(deletedFiles, path)
-
-		if isChanged, err := changeFunc(path); err != nil {
-			return err
-		} else if isChanged {
-			foundPaths = append(foundPaths, path)
-		}
-
-		return nil
-	}
-
-	if err := filepath.WalkDir(dir, callback); err != nil {
-		logrus.Warnf("Error walking %s: %v", dir, err)
-	}
-
-	return walkFSResult{foundPaths, deletedFiles}
 }
 
 // GetFSInfoMap given a directory gets a map of FileInfo for all files

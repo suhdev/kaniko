@@ -1,0 +1,63 @@
+name: Snapshot benchmark
+
+# Runs on demand: from the Actions tab, or on a pull request by adding the
+# `benchmark` label. Results are compared with the pull request's base branch
+# and published in the job summary and as an artifact.
+on:
+  workflow_dispatch:
+    inputs:
+      files:
+        description: Number of small files in the corpus
+        default: '100000'
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-${{ github.head_ref || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  snapshot:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'benchmark')
+    runs-on: ubuntu-latest
+    env:
+      FILES: ${{ inputs.files || '100000' }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+    - name: Benchmark this revision
+      run: make benchmark-snapshot BENCHMARK_FILES="$FILES" BENCHMARK_OUT=out/benchmark/head.json
+    - name: Benchmark the base branch
+      if: github.event_name == 'pull_request'
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        git worktree add ../base "$BASE_SHA"
+        if [ -d ../base/hack/benchmark/snapshot ]; then
+          (cd ../base && make benchmark-snapshot BENCHMARK_FILES="$FILES" BENCHMARK_OUT="$GITHUB_WORKSPACE/out/benchmark/base.json")
+        else
+          echo "The base branch has no snapshot benchmark; reporting this revision only."
+        fi
+    - name: Publish results
+      run: |
+        {
+          echo "## Snapshot benchmark ($FILES files, $(nproc) CPUs)"
+          echo
+          if [ -f out/benchmark/base.json ]; then
+            go run ./hack/benchmark/snapshot compare out/benchmark/base.json out/benchmark/head.json
+          else
+            go run ./hack/benchmark/snapshot show out/benchmark/head.json
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: snapshot-benchmark
+        path: out/benchmark/
