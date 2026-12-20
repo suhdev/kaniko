@@ -20,179 +20,224 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sync"
+	"syscall"
 
 	"github.com/suhdev/kaniko/pkg/timing"
 	"github.com/suhdev/kaniko/pkg/util"
 )
 
+// LayeredMap tracks the state of every file in the image being built and the
+// changes of the layer that is currently being recorded.
+//
+// Only the merged image state and the open layer are kept in memory: older
+// layers are folded into the image state when a new layer starts.
 type LayeredMap struct {
-	adds    []map[string]string   // All layers with added files.
-	deletes []map[string]struct{} // All layers with deleted files.
+	mu   sync.Mutex
+	mode Mode
 
-	currentImage        map[string]string // All files and hashes in the current image (up to the last layer).
-	isCurrentImageValid bool              // If the currentImage is not out-of-date.
+	image   map[string]fileState // state up to the previous layer
+	adds    map[string]fileState // files added in the open layer
+	deletes map[string]struct{}  // files deleted in the open layer
 
-	layerHashCache map[string]string
-	hasher         func(string) (string, error)
+	// observed holds states computed by CheckFileChange during this layer
+	// so that Add does not stat or hash the file again.
+	observed map[string]fileState
+
+	// skipContent is set while recording the base image: hashing every
+	// file's content up front is the most expensive part of a build, and
+	// the digests are only needed to recognize no-op changes, which for
+	// base image files are kept in the layer as Docker does.
+	skipContent bool
+
+	// maxTime is the newest mtime or ctime recorded since the last call to
+	// takeMaxTime; the snapshotter waits for the filesystem clock to pass
+	// it before the next command can modify files.
+	maxTime int64
 }
 
 // NewLayeredMap creates a new layered map which keeps track of adds and deletes.
-func NewLayeredMap(h func(string) (string, error)) *LayeredMap {
-	l := LayeredMap{
-		hasher: h,
+func NewLayeredMap(mode Mode) *LayeredMap {
+	return &LayeredMap{
+		mode:     mode,
+		image:    map[string]fileState{},
+		adds:     map[string]fileState{},
+		deletes:  map[string]struct{}{},
+		observed: map[string]fileState{},
 	}
-
-	l.currentImage = map[string]string{}
-	l.layerHashCache = map[string]string{}
-	return &l
 }
 
-// Snapshot creates a new layer.
+// Snapshot closes the open layer and starts a new one.
 func (l *LayeredMap) Snapshot() {
-
-	// Save current state of image
-	l.updateCurrentImage()
-
-	l.adds = append(l.adds, map[string]string{})
-	l.deletes = append(l.deletes, map[string]struct{}{})
-	l.layerHashCache = map[string]string{} // Erase the hash cache for this new layer.
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for p, s := range l.adds {
+		l.image[p] = s
+	}
+	for p := range l.deletes {
+		delete(l.image, p)
+	}
+	l.adds = map[string]fileState{}
+	l.deletes = map[string]struct{}{}
+	l.observed = map[string]fileState{}
 }
 
-// Key returns a hash for added and delted files.
+// Key returns a hash of the files added and deleted in the open layer.
 func (l *LayeredMap) Key() (string, error) {
-
-	var adds map[string]string
-	var deletes map[string]struct{}
-
-	if len(l.adds) != 0 {
-		adds = l.adds[len(l.adds)-1]
-		deletes = l.deletes[len(l.deletes)-1]
+	l.mu.Lock()
+	adds := make(map[string]string, len(l.adds))
+	for p, s := range l.adds {
+		adds[p] = s.String()
 	}
-
+	deletes := l.deletes
 	c := bytes.NewBuffer([]byte{})
 	enc := json.NewEncoder(c)
 	err := enc.Encode(adds)
-	if err != nil {
-		return "", err
+	if err == nil {
+		err = enc.Encode(deletes)
 	}
-	err = enc.Encode(deletes)
+	l.mu.Unlock()
 	if err != nil {
 		return "", err
 	}
 	return util.SHA256(c)
 }
 
-// getCurrentImage returns the current image by merging the latest
-// adds and deletes on to the current image (if its not yet valid.)
-func (l *LayeredMap) getCurrentImage() map[string]string {
-	if l.isCurrentImageValid || len(l.adds) == 0 {
-		// No layers yet or current image is valid.
-		return l.currentImage
+func (l *LayeredMap) lookup(p string) (fileState, bool) {
+	if s, ok := l.adds[p]; ok {
+		return s, true
 	}
-
-	current := map[string]string{}
-
-	// Copy current image paths/hashes.
-	for p, h := range l.currentImage {
-		current[p] = h
+	if _, ok := l.deletes[p]; ok {
+		return fileState{}, false
 	}
-
-	// Add the last layer on top.
-	addedFiles := l.adds[len(l.adds)-1]
-	deletedFiles := l.deletes[len(l.deletes)-1]
-
-	for add, hash := range addedFiles {
-		current[add] = hash
-	}
-
-	for del := range deletedFiles {
-		delete(current, del)
-	}
-
-	return current
+	s, ok := l.image[p]
+	return s, ok
 }
 
-// updateCurrentImage update the internal current image by merging the
-// top adds and deletes onto the current image.
-func (l *LayeredMap) updateCurrentImage() {
-	if l.isCurrentImageValid {
-		return
-	}
-
-	l.currentImage = l.getCurrentImage()
-	l.isCurrentImageValid = true
+// isSymlink reports whether path was a symlink when CheckFileChange last saw
+// it. Paths it has not seen are reported as symlinks, the cautious answer.
+func (l *LayeredMap) isSymlink(path string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	st, ok := l.observed[path]
+	return !ok || st.mode&syscall.S_IFMT == syscall.S_IFLNK
 }
 
-// get returns the current hash in the current image `l.currentImage`.
-func (l *LayeredMap) get(s string) (string, bool) {
-	h, ok := l.currentImage[s]
-	return h, ok
-}
-
-// GetCurrentPaths returns all existing paths in the actual current image
-// cached by FlattenLayers.
+// GetCurrentPaths returns all paths in the image including the open layer.
 func (l *LayeredMap) GetCurrentPaths() map[string]struct{} {
-	current := l.getCurrentImage()
-
-	paths := map[string]struct{}{}
-	for f := range current {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	paths := make(map[string]struct{}, len(l.image)+len(l.adds))
+	for f := range l.image {
+		if _, ok := l.deletes[f]; !ok {
+			paths[f] = struct{}{}
+		}
+	}
+	for f := range l.adds {
 		paths[f] = struct{}{}
 	}
 	return paths
 }
 
-// AddDelete will delete the specific files in the current layer.
+// AddDelete records the deletion of s in the open layer.
 func (l *LayeredMap) AddDelete(s string) error {
-	l.isCurrentImageValid = false
-
-	l.deletes[len(l.deletes)-1][s] = struct{}{}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.deletes[s] = struct{}{}
+	delete(l.adds, s)
 	return nil
 }
 
-// Add will add the specified file s to the current layer.
+// Add records s as added in the open layer.
 func (l *LayeredMap) Add(s string) error {
-	l.isCurrentImageValid = false
-
-	// Use hash function and add to layers
-	newV, err := func(s string) (string, error) {
-		if v, ok := l.layerHashCache[s]; ok {
-			return v, nil
+	l.mu.Lock()
+	st, ok := l.observed[s]
+	l.mu.Unlock()
+	if !ok {
+		var err error
+		if st, err = statState(s); err != nil {
+			return fmt.Errorf("Error creating hash for %s: %w", s, err)
 		}
-		return l.hasher(s)
-	}(s)
-
-	if err != nil {
-		return fmt.Errorf("Error creating hash for %s: %w", s, err)
 	}
-
-	l.adds[len(l.adds)-1][s] = newV
+	if l.mode == ModeFull && st.digest == nil && !l.skipContent {
+		d, err := contentDigest(s, st)
+		if err != nil {
+			return fmt.Errorf("Error creating hash for %s: %w", s, err)
+		}
+		st.digest = d
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.adds[s] = st
+	delete(l.deletes, s)
+	l.noteTime(st)
 	return nil
 }
 
-// CheckFileChange checks whether a given file (needs to exist) changed
-// from the current layered map by its hashing function.
-// If the file does not exist, an error is returned.
-// Returns true if the file is changed.
+func (l *LayeredMap) noteTime(s fileState) {
+	l.maxTime = max(l.maxTime, s.mtime, s.ctime)
+}
+
+// takeMaxTime returns and resets the newest timestamp recorded.
+func (l *LayeredMap) takeMaxTime() int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	t := l.maxTime
+	l.maxTime = 0
+	return t
+}
+
+// CheckFileChange reports whether the file at s differs from the image. It
+// is safe for concurrent use. A file that is not in the image is changed.
 func (l *LayeredMap) CheckFileChange(s string) (bool, error) {
 	t := timing.Start("Hashing files")
 	defer timing.DefaultRun.Stop(t)
 
-	newV, err := l.hasher(s)
+	cur, err := statState(s)
 	if err != nil {
 		return false, err
 	}
+	l.mu.Lock()
+	old, ok := l.lookup(s)
+	l.mu.Unlock()
 
-	// Save hash to not recompute it when
-	// adding the file.
-	l.layerHashCache[s] = newV
-
-	oldV, ok := l.get(s)
-	if ok && newV == oldV {
-		// File hash did not change => Unchanged.
-		return false, nil
+	changed := true
+	switch {
+	case !ok:
+	case cur.sameStat(old):
+		changed = false
+		cur.digest = old.digest
+	case l.mode == ModeTime:
+		changed = cur.mtime != old.mtime || cur.ctime != old.ctime || cur.ino != old.ino
+	case l.mode == ModeRedo:
+		// Any stat difference, ctime included, is a change.
+	case !cur.sameVisible(old) || old.digest == nil:
+		// ModeFull: a visible attribute changed, or only ctime or the
+		// inode changed on a file whose content was never hashed.
+	default:
+		// ModeFull: only ctime or the inode changed. Compare content
+		// and xattrs to tell a no-op from a real change.
+		d, err := contentDigest(s, cur)
+		if err != nil {
+			return false, err
+		}
+		cur.digest = d
+		changed = *d != *old.digest
 	}
 
-	// File does not exist in current image,
-	// or it did change => Changed.
-	return true, nil
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.noteTime(cur)
+	if changed {
+		l.observed[s] = cur
+	} else if !cur.sameStat(old) {
+		// Unchanged as far as the layer is concerned; remember the new
+		// stat so that the next scan does not hash the file again.
+		if _, inAdds := l.adds[s]; inAdds {
+			l.adds[s] = cur
+		} else {
+			l.image[s] = cur
+		}
+	}
+	return changed, nil
 }

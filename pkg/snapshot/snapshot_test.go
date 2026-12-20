@@ -658,7 +658,7 @@ func setUpTest(t *testing.T) (string, *Snapshotter, func(), error) {
 	snapshotPathPrefix = snapshotPath
 
 	// Take the initial snapshot
-	l := NewLayeredMap(util.Hasher())
+	l := NewLayeredMap(ModeFull)
 	snapshotter := NewSnapshotter(l, testDir)
 	if err := snapshotter.Init(); err != nil {
 		return "", nil, nil, fmt.Errorf("initializing snapshotter: %w", err)

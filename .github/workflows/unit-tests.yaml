@@ -27,6 +27,8 @@ jobs:
       run: make vet
     - name: Unit tests, boilerplate and gofmt checks
       run: make test
+    - name: Snapshotting works with GODEBUG=fips140=only
+      run: make test-fips
     - name: Check vendor directory is in sync
       run: |
         GOFLAGS= go mod vendor

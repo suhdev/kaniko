@@ -72,6 +72,22 @@ k3s-setup:
 test: out/executor
 	@ ./scripts/test.sh
 
+# Filesystem, snapshot and cache-key code must not use algorithms that are
+# disallowed in FIPS 140-3 mode.
+FIPS_PACKAGES ?= ./pkg/snapshot/... ./pkg/util/... ./pkg/filesystem/... ./pkg/executor/...
+
+.PHONY: test-fips
+test-fips:
+	GODEBUG=fips140=only go test $(FIPS_PACKAGES)
+
+# Benchmarks snapshotting (time and peak RSS per phase) on a synthetic corpus.
+BENCHMARK_FILES ?= 100000
+BENCHMARK_OUT ?= out/benchmark/snapshot.json
+
+.PHONY: benchmark-snapshot
+benchmark-snapshot:
+	go run ./hack/benchmark/snapshot -files $(BENCHMARK_FILES) -out $(BENCHMARK_OUT)
+
 test-with-coverage: test
 	go tool cover -html=out/coverage.out
 

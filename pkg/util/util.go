@@ -17,78 +17,25 @@ limitations under the License.
 package util
 
 import (
-	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
 	"strconv"
-	"sync"
 	"syscall"
 	"time"
 
-	"github.com/minio/highwayhash"
 	"github.com/sirupsen/logrus"
-	"golang.org/x/sys/unix"
 )
 
-// Hasher returns a hash function, used in snapshotting to determine if a file has changed
-func Hasher() func(string) (string, error) {
-	pool := sync.Pool{
-		New: func() interface{} {
-			b := make([]byte, highwayhash.Size*10*1024)
-			return &b
-		},
-	}
-	key := make([]byte, highwayhash.Size)
-	hasher := func(p string) (string, error) {
-		h, _ := highwayhash.New(key)
-		fi, err := os.Lstat(p)
-		if err != nil {
-			return "", err
-		}
-		h.Write([]byte(fi.Mode().String()))
-		h.Write([]byte(fi.ModTime().String()))
-
-		h.Write([]byte(strconv.FormatUint(uint64(fi.Sys().(*syscall.Stat_t).Uid), 36)))
-		h.Write([]byte(","))
-		h.Write([]byte(strconv.FormatUint(uint64(fi.Sys().(*syscall.Stat_t).Gid), 36)))
-
-		if fi.Mode().IsRegular() {
-			capability, _ := Lgetxattr(p, "security.capability")
-			if capability != nil {
-				h.Write(capability)
-			}
-			f, err := os.Open(p)
-			if err != nil {
-				return "", err
-			}
-			defer f.Close()
-			buf := pool.Get().(*[]byte)
-			defer pool.Put(buf)
-			if _, err := io.CopyBuffer(h, f, *buf); err != nil {
-				return "", err
-			}
-		} else if fi.Mode()&os.ModeSymlink == os.ModeSymlink {
-			linkPath, err := os.Readlink(p)
-			if err != nil {
-				return "", err
-			}
-			h.Write([]byte(linkPath))
-		}
-
-		return hex.EncodeToString(h.Sum(nil)), nil
-	}
-	return hasher
-}
-
-// CacheHasher takes into account everything the regular hasher does except for mtime
+// CacheHasher returns a function that hashes a file's mode, owner, content
+// and symlink target, but not its timestamps, for use in cache keys. It uses
+// SHA-256 so that it works with GODEBUG=fips140=only.
 func CacheHasher() func(string) (string, error) {
 	hasher := func(p string) (string, error) {
-		h := md5.New()
+		h := sha256.New()
 		fi, err := os.Lstat(p)
 		if err != nil {
 			return "", err
@@ -115,48 +62,6 @@ func CacheHasher() func(string) (string, error) {
 			}
 			h.Write([]byte(linkPath))
 		}
-
-		return hex.EncodeToString(h.Sum(nil)), nil
-	}
-	return hasher
-}
-
-// MtimeHasher returns a hash function, which only looks at mtime to determine if a file has changed.
-// Note that the mtime can lag, so it's possible that a file will have changed but the mtime may look the same.
-func MtimeHasher() func(string) (string, error) {
-	hasher := func(p string) (string, error) {
-		h := md5.New()
-		fi, err := os.Lstat(p)
-		if err != nil {
-			return "", err
-		}
-		h.Write([]byte(fi.ModTime().String()))
-		return hex.EncodeToString(h.Sum(nil)), nil
-	}
-	return hasher
-}
-
-// RedoHasher returns a hash function, which looks at mtime, size, filemode, owner uid and gid
-// Note that the mtime can lag, so it's possible that a file will have changed but the mtime may look the same.
-func RedoHasher() func(string) (string, error) {
-	hasher := func(p string) (string, error) {
-		h := md5.New()
-		fi, err := os.Lstat(p)
-		if err != nil {
-			return "", err
-		}
-
-		logrus.Debugf("Hash components for file: %s, mode: %s, mtime: %s, size: %s, user-id: %s, group-id: %s",
-			p, []byte(fi.Mode().String()), []byte(fi.ModTime().String()),
-			[]byte(strconv.FormatInt(fi.Size(), 16)), []byte(strconv.FormatUint(uint64(fi.Sys().(*syscall.Stat_t).Uid), 36)),
-			[]byte(strconv.FormatUint(uint64(fi.Sys().(*syscall.Stat_t).Gid), 36)))
-
-		h.Write([]byte(fi.Mode().String()))
-		h.Write([]byte(fi.ModTime().String()))
-		h.Write([]byte(strconv.FormatInt(fi.Size(), 16)))
-		h.Write([]byte(strconv.FormatUint(uint64(fi.Sys().(*syscall.Stat_t).Uid), 36)))
-		h.Write([]byte(","))
-		h.Write([]byte(strconv.FormatUint(uint64(fi.Sys().(*syscall.Stat_t).Gid), 36)))
 
 		return hex.EncodeToString(h.Sum(nil)), nil
 	}
@@ -215,29 +120,4 @@ func RetryWithResult[T any](operation func() (T, error), retryCount int, initial
 	}
 
 	return result, fmt.Errorf("unable to complete operation after %d attempts, last error: %w", retryCount, err)
-}
-
-func Lgetxattr(path string, attr string) ([]byte, error) {
-	// Start with a 128 length byte array
-	dest := make([]byte, 128)
-	sz, errno := unix.Lgetxattr(path, attr, dest)
-
-	for errors.Is(errno, unix.ERANGE) {
-		// Buffer too small, use zero-sized buffer to get the actual size
-		sz, errno = unix.Lgetxattr(path, attr, []byte{})
-		if errno != nil {
-			return nil, errno
-		}
-		dest = make([]byte, sz)
-		sz, errno = unix.Lgetxattr(path, attr, dest)
-	}
-
-	switch {
-	case errors.Is(errno, unix.ENODATA):
-		return nil, nil
-	case errno != nil:
-		return nil, errno
-	}
-
-	return dest[:sz], nil
 }

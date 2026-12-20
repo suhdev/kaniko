@@ -341,7 +341,8 @@ func TestCache(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if uid := fi.Sys().(*syscall.Stat_t).Uid; uid != 1000 {
+		// Only root can give files away to another user.
+		if uid := fi.Sys().(*syscall.Stat_t).Uid; os.Geteuid() == 0 && uid != 1000 {
 			t.Errorf("cache owner = %d, want 1000", uid)
 		}
 		closeSession(t, s)

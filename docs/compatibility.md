@@ -42,6 +42,20 @@ but it can differ from a BuildKit build (for example it is larger).
 | `# syntax=docker/dockerfile:<version>` | Supported (the directive is ignored; kaniko's parser is used) | |
 | `# syntax=<any other frontend>` | Error: kaniko cannot run custom frontends | |
 
+## Filesystem snapshots
+
+| Behaviour | Status | Conformance case |
+| --- | --- | --- |
+| Changes are detected in every `--snapshot-mode`, including rewrites that keep the original mtime | Supported | `snapshot-links` |
+| Symlinked directories in the base image (for example `/lib -> usr/lib`) are followed inside the image, never on the host | Supported | `snapshot-links` |
+| Dangling symlinks and symlink loops | Supported | `snapshot-links` |
+| Hardlinks within a layer and to files from earlier layers | Supported | `snapshot-links` |
+| Deletions (whiteouts), including under renamed or replaced directories, and opaque whiteouts in base images | Supported | `snapshot-links` |
+| A file replaced by a directory, symlink or FIFO and vice versa | Supported | `snapshot-links` |
+| File capabilities (`setcap`), other extended attributes, setuid, setgid and sticky bits | Supported. `security.selinux`, `system.*` (ACLs) and overlayfs attributes are not copied | `snapshot-special-files` |
+| FIFOs and device nodes | Supported; device nodes need `CAP_MKNOD` (granted by default by Docker and Kubernetes) | `snapshot-special-files` |
+| `GODEBUG=fips140=only` | Supported: snapshots and cache keys only use SHA-256 | |
+
 ### Known differences
 
 - With `ADD --chmod=<mode> <url> <dir>/`, BuildKit also gives the directory it
@@ -52,6 +66,10 @@ but it can differ from a BuildKit build (for example it is larger).
   place instead of mounting them, so read-only bind mounts can be written to
   (the changes are discarded) and caches are not shared by concurrent builds.
   See [RUN --mount](run-mount.md#running-without-privileges).
+- Appending to a file through one name of a hardlink created in an earlier
+  layer changes every name in kaniko, as on any POSIX filesystem. Docker on
+  overlayfs breaks the link when it copies the file up, so only the name that
+  was written to changes.
 - `COPY --link` is a cache optimisation in kaniko: the image is still built
   layer by layer, so a changed base image does not skip the rest of the build.
 
@@ -79,7 +97,8 @@ context. See `run.sh` for the optional files a case can hold.
 ### Latest results
 
 Generated with `hack/conformance/run.sh` (Docker 29.9, buildx 0.39) on 2026-12-19; the
-`run-mount-*` cases on 2026-12-20, both with and without `CAP_SYS_ADMIN`.
+`run-mount-*` cases on 2026-12-20, both with and without `CAP_SYS_ADMIN`; `snapshot-links`
+on 2026-12-20.
 
 | Case | Features | Result |
 | --- | --- | --- |
@@ -99,3 +118,5 @@ Generated with `hack/conformance/run.sh` (Docker 29.9, buildx 0.39) on 2026-12-1
 | `run-mount-secret` | RUN --mount=type=secret (file, env=, target=, mode=, uid=)<br>--secret | ✅ match |
 | `run-mount-tmpfs` | RUN --mount=type=tmpfs (size=)<br>files written there stay out of the image | ✅ match |
 | `run-network` | RUN --network=none<br>RUN --security=sandbox | ✅ match |
+| `snapshot-links` | writes through symlinked directories<br>dangling and looping symlinks<br>hardlinks across layers<br>deletes under renamed directories<br>file/directory type changes<br>rewrites with pinned mtimes | ✅ match |
+| `snapshot-special-files` | file capabilities (setcap)<br>setuid and setgid bits<br>FIFOs<br>device nodes | not run locally (needs apt); runs in CI |

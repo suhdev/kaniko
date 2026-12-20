@@ -143,6 +143,24 @@ go test ./integration -v --repo localhost:5000/kaniko-test -run TestLayers/test_
 
 ### Benchmarking
 
+#### Snapshot benchmark
+
+`make benchmark-snapshot` measures the time and peak RSS of each snapshot
+phase (initial scan, no change, small change, a large `npm install`-like
+change) for every snapshot mode on a synthetic corpus of small, medium and
+large files. It only needs Go:
+
+```shell
+make benchmark-snapshot BENCHMARK_FILES=100000
+go run ./hack/benchmark/snapshot compare base.json out/benchmark/snapshot.json
+```
+
+On a pull request, add the `benchmark` label (or run the "Snapshot benchmark"
+workflow by hand) to compare the pull request with its base branch; the
+results are in the job summary.
+
+#### Build benchmarks
+
 The goal is for Kaniko to be at least as fast at building Dockerfiles as Docker is, and to that end, we've built
 in benchmarking to check the speed of not only each full run, but also how long each step of each run takes. To turn
 on benchmarking, just set the `BENCHMARK_FILE` environment variable, and kaniko will output all the benchmark info
