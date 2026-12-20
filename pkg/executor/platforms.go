@@ -32,7 +32,9 @@ import (
 	"github.com/suhdev/kaniko/pkg/attest"
 	"github.com/suhdev/kaniko/pkg/config"
 	"github.com/suhdev/kaniko/pkg/dockerfile"
+	"github.com/suhdev/kaniko/pkg/progress"
 	"github.com/suhdev/kaniko/pkg/version"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // ParsePlatforms splits a --custom-platform value such as
@@ -108,7 +110,13 @@ func BuildPlatforms(opts *config.KanikoOptions) ([]*BuildResult, error) {
 // Publish annotates the built images, writes and pushes them as DoPush
 // does (one image, or an image index when several platforms were built)
 // and attaches the attestations that opts ask for.
-func Publish(results []*BuildResult, opts *config.KanikoOptions) error {
+func Publish(results []*BuildResult, opts *config.KanikoOptions) (err error) {
+	phase := "push"
+	if opts.NoPush {
+		phase = "save image"
+	}
+	end := progress.Current().Phase(phase, attribute.StringSlice("kaniko.destinations", opts.Destinations))
+	defer func() { end(err) }()
 	anns, err := ParseAnnotations(opts.Annotations)
 	if err != nil {
 		return err
