@@ -35,7 +35,7 @@ pipeline images {
       tag: src.commit.sha,
       floating: false,
       creds: secrets.DOCR,
-    ) on large named "Build and push images"
+    ) on xlarge named "Build and push images"
     output digests = pushed.digests
   }
 
@@ -48,7 +48,7 @@ pipeline images {
       tag: event.name,
       floating: true,
       creds: secrets.DOCR,
-    ) on large named "Build and push release images"
+    ) on xlarge named "Build and push release images"
     output release_digests = pushed.digests
   }
 
@@ -57,7 +57,7 @@ pipeline images {
       src: src.tree,
       version: "v0.0.0-dev+${src.commit.sha}",
       commit: src.commit.sha,
-    ) on large named "Build images"
+    ) on xlarge named "Build images"
     output log = built.log
   }
 }
