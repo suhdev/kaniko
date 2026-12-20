@@ -30,10 +30,10 @@ import (
 
 	"github.com/containerd/platforms"
 	"github.com/google/go-containerregistry/pkg/name"
-	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"github.com/suhdev/kaniko/pkg/attest"
 	"github.com/suhdev/kaniko/pkg/buildcontext"
 	"github.com/suhdev/kaniko/pkg/config"
 	"github.com/suhdev/kaniko/pkg/constants"
@@ -106,12 +106,38 @@ func validateFlags() {
 	}
 
 	// Default the custom platform flag to our current platform, and validate it.
+	// A comma-separated list builds each platform and pushes an image index.
 	if opts.CustomPlatform == "" {
 		opts.CustomPlatform = platforms.Format(platforms.Normalize(platforms.DefaultSpec()))
 	}
-	if _, err := v1.ParsePlatform(opts.CustomPlatform); err != nil {
-		logrus.Fatalf("Invalid platform %q: %v", opts.CustomPlatform, err)
+	list, err := executor.ParsePlatforms(opts.CustomPlatform)
+	if err != nil {
+		logrus.Fatalf("Invalid --custom-platform: %v", err)
 	}
+	opts.Platforms = list
+	opts.CustomPlatform = list[0]
+}
+
+// validateOutputFlags checks the flags about the pushed image: platforms,
+// annotations and attestations.
+func validateOutputFlags() error {
+	if len(opts.Platforms) > 1 && opts.TarPath != "" {
+		return errors.New("--tar-path cannot hold a multi-platform image; use --oci-layout-path or push it")
+	}
+	if _, err := executor.ParseAnnotations(opts.Annotations); err != nil {
+		return err
+	}
+	switch strings.ToLower(opts.Provenance) {
+	case "", "false", "0", "off":
+		opts.Provenance = ""
+	case "true", "1", "on", "min", "mode=min":
+		opts.Provenance = attest.ProvenanceMin
+	case "max", "mode=max":
+		opts.Provenance = attest.ProvenanceMax
+	default:
+		return fmt.Errorf("invalid --provenance %q: want min, max or false", opts.Provenance)
+	}
+	return nil
 }
 
 // RootCmd is the kaniko command that is run
@@ -151,6 +177,17 @@ var RootCmd = &cobra.Command{
 			if err := cacheFlagsValid(); err != nil {
 				return fmt.Errorf("cache flags invalid: %w", err)
 			}
+			if err := validateOutputFlags(); err != nil {
+				return err
+			}
+			opts.ContextSource = opts.SrcContext
+			if opts.Bucket != "" {
+				opts.ContextSource = opts.Bucket
+			}
+			if ctxSubPath != "" {
+				opts.ContextSource += " (sub path " + ctxSubPath + ")"
+			}
+			opts.DockerfileSource = opts.DockerfilePath
 			if err := resolveSourceContext(); err != nil {
 				return fmt.Errorf("error resolving source context: %w", err)
 			}
@@ -202,14 +239,11 @@ var RootCmd = &cobra.Command{
 		if err := os.Chdir("/"); err != nil {
 			exit(fmt.Errorf("error changing to root dir: %w", err))
 		}
-		if err := executor.PrepareContainerFilesystem(opts); err != nil {
-			exit(fmt.Errorf("error preparing the filesystem: %w", err))
-		}
-		image, err := executor.DoBuild(opts)
+		results, err := executor.BuildPlatforms(opts)
 		if err != nil {
 			exit(fmt.Errorf("error building image: %w", err))
 		}
-		if err := executor.DoPush(image, opts); err != nil {
+		if err := executor.Publish(results, opts); err != nil {
 			exit(fmt.Errorf("error pushing image: %w", err))
 		}
 
@@ -252,7 +286,13 @@ func addKanikoOptionsFlags() {
 	RootCmd.PersistentFlags().StringVarP(&opts.Bucket, "bucket", "b", "", "Name of the GCS bucket from which to access build context as tarball.")
 	RootCmd.PersistentFlags().VarP(&opts.Destinations, "destination", "d", "Registry the final image should be pushed to. Set it repeatedly for multiple destinations.")
 	RootCmd.PersistentFlags().StringVarP(&opts.SnapshotMode, "snapshot-mode", "", "full", "Change the file attributes inspected during snapshotting")
-	RootCmd.PersistentFlags().StringVarP(&opts.CustomPlatform, "custom-platform", "", "", "Specify the build platform if different from the current host")
+	RootCmd.PersistentFlags().StringVarP(&opts.CustomPlatform, "custom-platform", "", "", "Platform to build for, such as linux/arm64, if different from the current host. A comma-separated list (linux/amd64,linux/arm64) builds each platform in turn and pushes a multi-platform image index; RUN instructions of other architectures need QEMU registered with binfmt_misc.")
+	RootCmd.PersistentFlags().StringVarP(&opts.CustomPlatform, "platform", "", "", "Alias of --custom-platform, as in docker buildx.")
+	RootCmd.PersistentFlags().VarP(&opts.Annotations, "annotation", "", "Add an annotation to the image, as in docker buildx: [type:]key=value, where type is manifest (the default), index or manifest-descriptor, optionally limited to a platform as in manifest[linux/arm64]:key=value. Set it repeatedly for multiple annotations.")
+	RootCmd.PersistentFlags().BoolVarP(&opts.DefaultAnnotations, "default-annotations", "", true, "Add org.opencontainers.image.* annotations (created, base.name, base.digest and the OCI labels the build sets) to OCI image manifests.")
+	RootCmd.PersistentFlags().StringVarP(&opts.Provenance, "provenance", "", "", "Attach a SLSA provenance attestation to the pushed image as an OCI referrer: min (build argument names only) or max (also their values). --provenance alone means min.")
+	RootCmd.PersistentFlags().Lookup("provenance").NoOptDefVal = attest.ProvenanceMin
+	RootCmd.PersistentFlags().BoolVarP(&opts.SBOM, "sbom", "", false, "Attach an SPDX SBOM of the OS packages (dpkg and apk) of the pushed image as an OCI referrer.")
 	RootCmd.PersistentFlags().VarP(&opts.BuildArgs, "build-arg", "", "This flag allows you to pass in ARG values at build time. Set it repeatedly for multiple values.")
 	RootCmd.PersistentFlags().BoolVarP(&opts.Insecure, "insecure", "", false, "Push to insecure registry using plain HTTP")
 	RootCmd.PersistentFlags().BoolVarP(&opts.SkipTLSVerify, "skip-tls-verify", "", false, "Push to insecure registry ignoring TLS verify")

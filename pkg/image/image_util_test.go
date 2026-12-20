@@ -124,3 +124,27 @@ func parse(s string) ([]instructions.Stage, error) {
 	}
 	return stages, err
 }
+
+func Test_FromPlatform(t *testing.T) {
+	stages, err := parse(`FROM --platform=$BUILDPLATFORM golang:1 AS build
+FROM --platform=linux/arm64 busybox
+FROM alpine`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := RetrieveRemoteImage
+	defer func() { RetrieveRemoteImage = original }()
+	var pulled []string
+	RetrieveRemoteImage = func(image string, _ config.RegistryOptions, platform string) (v1.Image, error) {
+		pulled = append(pulled, image+"@"+platform)
+		return empty.Image, nil
+	}
+	opts := &config.KanikoOptions{CustomPlatform: "linux/s390x", BuildArgs: []string{"BUILDPLATFORM=linux/amd64"}}
+	for _, s := range stages {
+		if _, err := RetrieveSourceImage(config.KanikoStage{Stage: s}, opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"golang:1@linux/amd64", "busybox@linux/arm64", "alpine@linux/s390x"}
+	testutil.CheckDeepEqual(t, want, pulled)
+}

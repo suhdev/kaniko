@@ -42,19 +42,53 @@ var (
 	retrieveTarImage    = tarballImage
 )
 
-// RetrieveSourceImage returns the base image of the stage at index
-func RetrieveSourceImage(stage config.KanikoStage, opts *config.KanikoOptions) (v1.Image, error) {
-	t := timing.Start("Retrieving Source Image")
-	defer timing.DefaultRun.Stop(t)
+// stageArgs returns the arguments that FROM lines can use.
+func stageArgs(stage config.KanikoStage, opts *config.KanikoOptions) []string {
 	var buildArgs []string
-
 	for _, marg := range stage.MetaArgs {
 		for _, arg := range marg.Args {
 			buildArgs = append(buildArgs, fmt.Sprintf("%s=%s", arg.Key, arg.ValueString()))
 		}
 	}
-	buildArgs = append(buildArgs, opts.BuildArgs...)
-	currentBaseName, err := util.ResolveEnvironmentReplacement(stage.BaseName, buildArgs, false)
+	return append(buildArgs, opts.BuildArgs...)
+}
+
+// ResolveBaseName returns the base image name of the stage with its
+// arguments replaced.
+func ResolveBaseName(stage config.KanikoStage, opts *config.KanikoOptions) (string, error) {
+	return util.ResolveEnvironmentReplacement(stage.BaseName, stageArgs(stage, opts), false)
+}
+
+// StagePlatform returns the platform the base image of the stage is pulled
+// for: the value of FROM --platform (as in FROM --platform=$BUILDPLATFORM)
+// if the stage sets it, and the build's --custom-platform otherwise.
+func StagePlatform(stage config.KanikoStage, opts *config.KanikoOptions) (string, error) {
+	if stage.Platform == "" {
+		return opts.CustomPlatform, nil
+	}
+	p, err := util.ResolveEnvironmentReplacement(stage.Platform, stageArgs(stage, opts), false)
+	if err != nil {
+		return "", fmt.Errorf("resolving FROM --platform=%s: %w", stage.Platform, err)
+	}
+	if p == "" {
+		return opts.CustomPlatform, nil
+	}
+	parsed, err := v1.ParsePlatform(p)
+	if err != nil {
+		return "", fmt.Errorf("invalid FROM --platform=%s: %w", stage.Platform, err)
+	}
+	return parsed.String(), nil
+}
+
+// RetrieveSourceImage returns the base image of the stage at index
+func RetrieveSourceImage(stage config.KanikoStage, opts *config.KanikoOptions) (v1.Image, error) {
+	t := timing.Start("Retrieving Source Image")
+	defer timing.DefaultRun.Stop(t)
+	currentBaseName, err := ResolveBaseName(stage, opts)
+	if err != nil {
+		return nil, err
+	}
+	platform, err := StagePlatform(stage, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +106,7 @@ func RetrieveSourceImage(stage config.KanikoStage, opts *config.KanikoOptions) (
 	// Finally, check if local caching is enabled
 	// If so, look in the local cache before trying the remote registry
 	if opts.Cache && opts.CacheDir != "" {
-		cachedImage, err := cachedImage(opts, currentBaseName)
+		cachedImage, err := cachedImage(opts, currentBaseName, platform)
 		if err != nil {
 			switch {
 			case cache.IsNotFound(err):
@@ -88,7 +122,10 @@ func RetrieveSourceImage(stage config.KanikoStage, opts *config.KanikoOptions) (
 	}
 
 	// Otherwise, initialize image as usual
-	return RetrieveRemoteImage(currentBaseName, opts.RegistryOptions, opts.CustomPlatform)
+	if platform != opts.CustomPlatform {
+		logrus.Infof("Pulling %s for platform %s (FROM --platform)", currentBaseName, platform)
+	}
+	return RetrieveRemoteImage(currentBaseName, opts.RegistryOptions, platform)
 }
 
 func tarballImage(index int) (v1.Image, error) {
@@ -97,7 +134,7 @@ func tarballImage(index int) (v1.Image, error) {
 	return tarball.ImageFromPath(tarPath, nil)
 }
 
-func cachedImage(opts *config.KanikoOptions, image string) (v1.Image, error) {
+func cachedImage(opts *config.KanikoOptions, image, platform string) (v1.Image, error) {
 	ref, err := name.ParseReference(image, name.WeakValidation)
 	if err != nil {
 		return nil, err
@@ -107,7 +144,7 @@ func cachedImage(opts *config.KanikoOptions, image string) (v1.Image, error) {
 	if d, ok := ref.(name.Digest); ok {
 		cacheKey = d.DigestStr()
 	} else {
-		image, err := remote.RetrieveRemoteImage(image, opts.RegistryOptions, opts.CustomPlatform)
+		image, err := remote.RetrieveRemoteImage(image, opts.RegistryOptions, platform)
 		if err != nil {
 			return nil, err
 		}

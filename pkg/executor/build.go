@@ -841,9 +841,59 @@ func CalculateDependencies(stages []config.KanikoStage, opts *config.KanikoOptio
 	return depGraph, nil
 }
 
+// Dependency is an image a build pulled: a base image of a stage, or an
+// image that COPY --from or RUN --mount=from used.
+type Dependency struct {
+	// Name is the image reference as the Dockerfile resolved it.
+	Name string
+	// Digest is the digest of the image manifest for Platform.
+	Digest string
+	// Platform is the platform the image was pulled for.
+	Platform string
+}
+
+// BuildResult is the outcome of building the Dockerfile for one platform.
+type BuildResult struct {
+	Image v1.Image
+	// Platform is the platform the image was built for.
+	Platform string
+	// Base is the base image of the final stage, following stages that
+	// are built from earlier stages. It is nil for FROM scratch.
+	Base *Dependency
+	// BaseLabels are the labels of the image the final stage starts from.
+	BaseLabels map[string]string
+	// Dependencies are all the images the build pulled.
+	Dependencies []Dependency
+	StartedOn    time.Time
+	FinishedOn   time.Time
+}
+
 // DoBuild executes building the Dockerfile
-func DoBuild(opts *config.KanikoOptions) (_ v1.Image, err error) {
+func DoBuild(opts *config.KanikoOptions) (v1.Image, error) {
+	res, err := Build(opts)
+	if err != nil {
+		return nil, err
+	}
+	return res.Image, nil
+}
+
+// Build builds the Dockerfile for opts.CustomPlatform and also returns
+// what attestations and annotations need to know about the build.
+func Build(opts *config.KanikoOptions) (_ *BuildResult, err error) {
 	commands.AllowUnsupportedFeatures = opts.AllowUnsupportedFeatures
+	result := &BuildResult{Platform: opts.CustomPlatform, StartedOn: time.Now().UTC()}
+	if result.Platform == "" {
+		result.Platform = dockerfile.BuildPlatform()
+	}
+	// TARGETPLATFORM and friends are defined for every build, as in
+	// docker buildx. opts is copied so that the caller's build args (which
+	// provenance records) are not changed.
+	platformOpts := *opts
+	if platformOpts.BuildArgs, err = dockerfile.WithPlatformArgs(result.Platform, opts.BuildArgs); err != nil {
+		return nil, err
+	}
+	opts = &platformOpts
+
 	if err := prepareFilesystem(); err != nil {
 		return nil, err
 	}
@@ -877,9 +927,13 @@ func DoBuild(opts *config.KanikoOptions) (_ v1.Image, err error) {
 	}
 
 	// Some stages may refer to other random images, not previous stages
-	if err := fetchExtraStages(kanikoStages, opts); err != nil {
+	extraDeps, err := fetchExtraStages(kanikoStages, opts)
+	if err != nil {
 		return nil, err
 	}
+	result.Dependencies = append(result.Dependencies, extraDeps...)
+	// stageBases maps a stage index to the remote image it is built on.
+	stageBases := map[int]*Dependency{}
 	crossStageDependencies, err := CalculateDependencies(kanikoStages, opts, stageNameToIdx)
 	if err != nil {
 		return nil, err
@@ -917,6 +971,14 @@ func DoBuild(opts *config.KanikoOptions) (_ v1.Image, err error) {
 		if err != nil {
 			return nil, err
 		}
+		base, err := stageBase(stage, opts, sb.baseImageDigest, stageBases)
+		if err != nil {
+			return nil, err
+		}
+		stageBases[stage.Index] = base
+		if base != nil && !stage.BaseImageStoredLocally {
+			result.Dependencies = append(result.Dependencies, *base)
+		}
 		args = sb.args
 		dstDir := filepath.Join(config.KanikoDir, strconv.Itoa(index))
 		reused, err := sb.reuseCachedStage(crossStageDependencies[index], dstDir)
@@ -925,6 +987,11 @@ func DoBuild(opts *config.KanikoOptions) (_ v1.Image, err error) {
 		}
 		if reused {
 			continue
+		}
+		if stage.Final {
+			if cf, err := sb.image.ConfigFile(); err == nil {
+				result.BaseLabels = cf.Config.Labels
+			}
 		}
 		if err := sb.build(); err != nil {
 			return nil, fmt.Errorf("error building stage: %w", err)
@@ -945,8 +1012,16 @@ func DoBuild(opts *config.KanikoOptions) (_ v1.Image, err error) {
 			configFile.OS = runtime.GOOS
 			configFile.Architecture = runtime.GOARCH
 		} else {
-			configFile.OS = strings.Split(opts.CustomPlatform, "/")[0]
-			configFile.Architecture = strings.Split(opts.CustomPlatform, "/")[1]
+			p, err := v1.ParsePlatform(opts.CustomPlatform)
+			if err != nil {
+				return nil, fmt.Errorf("parsing platform %q: %w", opts.CustomPlatform, err)
+			}
+			configFile.OS = p.OS
+			configFile.Architecture = p.Architecture
+			configFile.Variant = p.Variant
+			if p.OSVersion != "" {
+				configFile.OSVersion = p.OSVersion
+			}
 		}
 		sourceImage, err = mutate.ConfigFile(sourceImage, configFile)
 		if err != nil {
@@ -975,7 +1050,10 @@ func DoBuild(opts *config.KanikoOptions) (_ v1.Image, err error) {
 				}
 			}
 			timing.DefaultRun.Stop(t)
-			return sourceImage, nil
+			result.Image = sourceImage
+			result.Base = stageBases[stage.Index]
+			result.FinishedOn = time.Now().UTC()
+			return result, nil
 		}
 		if stage.SaveStage {
 			if err := saveStageAsTarball(strconv.Itoa(index), sourceImage); err != nil {
@@ -1086,7 +1164,31 @@ func deduplicatePaths(paths []string) []string {
 	return deduped
 }
 
-func fetchExtraStages(stages []config.KanikoStage, opts *config.KanikoOptions) error {
+// stageBase returns the remote image the stage is built on: its own base
+// image, or the base of the earlier stage it is built from. It is nil for
+// FROM scratch.
+func stageBase(stage config.KanikoStage, opts *config.KanikoOptions, digest string, bases map[int]*Dependency) (*Dependency, error) {
+	if stage.BaseImageStoredLocally {
+		return bases[stage.BaseImageIndex], nil
+	}
+	baseName, err := image_util.ResolveBaseName(stage, opts)
+	if err != nil {
+		return nil, err
+	}
+	if baseName == constants.NoBaseImage {
+		return nil, nil
+	}
+	platform, err := image_util.StagePlatform(stage, opts)
+	if err != nil {
+		return nil, err
+	}
+	if platform == "" {
+		platform = dockerfile.BuildPlatform()
+	}
+	return &Dependency{Name: baseName, Digest: digest, Platform: platform}, nil
+}
+
+func fetchExtraStages(stages []config.KanikoStage, opts *config.KanikoOptions) (deps []Dependency, err error) {
 	t := timing.Start("Fetching Extra Stages")
 	defer timing.DefaultRun.Stop(t)
 
@@ -1125,13 +1227,20 @@ func fetchExtraStages(stages []config.KanikoStage, opts *config.KanikoOptions) e
 				logrus.Debugf("Found extra base image stage %s", from)
 				sourceImage, err := remote.RetrieveRemoteImage(from, opts.RegistryOptions, opts.CustomPlatform)
 				if err != nil {
-					return err
+					return nil, err
+				}
+				if d, err := sourceImage.Digest(); err == nil {
+					platform := opts.CustomPlatform
+					if platform == "" {
+						platform = dockerfile.BuildPlatform()
+					}
+					deps = append(deps, Dependency{Name: from, Digest: d.String(), Platform: platform})
 				}
 				if err := saveStageAsTarball(from, sourceImage); err != nil {
-					return err
+					return nil, err
 				}
 				if err := extractImageToDependencyDir(from, sourceImage); err != nil {
-					return err
+					return nil, err
 				}
 			}
 		}
@@ -1140,7 +1249,7 @@ func fetchExtraStages(stages []config.KanikoStage, opts *config.KanikoOptions) e
 			names = append(names, s.Name)
 		}
 	}
-	return nil
+	return deps, nil
 }
 
 func fromPreviousStage(from string, previousStageNames []string) bool {
@@ -1156,6 +1265,11 @@ func extractImageToDependencyDir(name string, image v1.Image) error {
 	t := timing.Start("Extracting Image to Dependency Dir")
 	defer timing.DefaultRun.Stop(t)
 	dependencyDir := filepath.Join(config.KanikoDir, name)
+	// An earlier build (such as the build of another platform in the same
+	// run) may have extracted another image under the same name.
+	if err := os.RemoveAll(dependencyDir); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dependencyDir, 0755); err != nil {
 		return err
 	}

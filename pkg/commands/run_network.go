@@ -47,6 +47,21 @@ func runNetworkMode(cmdRun *instructions.RunCommand) instructions.NetworkMode {
 // network namespace that only has a loopback interface, as in BuildKit. The
 // default and host modes both use kaniko's own network.
 func startCommand(cmd *exec.Cmd, mode instructions.NetworkMode) error {
+	return explainExecFormat(startCommandIn(cmd, mode))
+}
+
+// explainExecFormat adds a hint to the error of a binary of another
+// architecture that the kernel cannot run.
+func explainExecFormat(err error) error {
+	if err != nil && errors.Is(err, unix.ENOEXEC) {
+		return fmt.Errorf("%w: the command is a binary of another architecture than this machine's; "+
+			"register QEMU with binfmt_misc to run it, or build this stage with FROM --platform=$BUILDPLATFORM "+
+			"(see docs/multi-platform.md)", err)
+	}
+	return err
+}
+
+func startCommandIn(cmd *exec.Cmd, mode instructions.NetworkMode) error {
 	if mode != instructions.NetworkNone {
 		if err := cmd.Start(); err != nil {
 			return fmt.Errorf("starting command: %w", err)

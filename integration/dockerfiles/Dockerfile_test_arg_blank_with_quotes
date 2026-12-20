@@ -8,5 +8,7 @@ RUN echo $FILE_NAME && touch /$FILE_NAME.txt && stat /$FILE_NAME.txt;
 FROM busybox:latest
 ARG FILE_NAME
 
-RUN echo $FILE_NAME && touch /$FILE_NAME.txt && stat /$FILE_NAME.txt;
+# Sleep so that this file and the one copied from the builder never get the
+# same mtime: identical layers would be counted once for the docker image.
+RUN sleep 1 && echo $FILE_NAME && touch /$FILE_NAME.txt && stat /$FILE_NAME.txt;
 COPY --from=builder /$FILE_NAME.txt /

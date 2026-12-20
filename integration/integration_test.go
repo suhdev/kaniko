@@ -708,8 +708,10 @@ func TestWarmerTwice(t *testing.T) {
 		// The warmer streams the image to disk, so a limit below the size
 		// of the ~30MB image catches it holding the image in memory. 16MB
 		// sat at the edge of the Go runtime plus the page cache of the
-		// written tarball and got the warmer OOM-killed on CI runners.
-		"--memory=32m",
+		// written tarball and got the warmer OOM-killed on CI runners, and
+		// so did 32MB on a later run; 64MB is still well below the ~75MB
+		// the uncompressed image would take.
+		"--memory=64m",
 		"-v", cwd+":/cache",
 		WarmerImage,
 		"--cache-dir=/cache",

@@ -105,6 +105,28 @@ type KanikoOptions struct {
 	MountCacheDir string
 	// MountCacheMaxSize caps the size of MountCacheDir, such as "10GB".
 	MountCacheMaxSize string
+	// Platforms are the platforms that --custom-platform lists. A build
+	// with more than one builds each in turn and pushes an image index.
+	// CustomPlatform is the platform being built.
+	Platforms []string
+	// Annotations are the --annotation values: [type:]key=value, where
+	// type is manifest (the default), index, manifest-descriptor or
+	// index-descriptor.
+	Annotations multiArg
+	// DefaultAnnotations adds org.opencontainers.image.* annotations
+	// (created, base.name, base.digest and the OCI labels of the image).
+	DefaultAnnotations bool
+	// Provenance is the SLSA provenance attestation mode: "" (none), "min"
+	// or "max" (which also records build argument values).
+	Provenance string
+	// SBOM attaches an SPDX SBOM of the OS packages of the image.
+	SBOM bool
+	// ContextSource is the --context value before a remote context was
+	// downloaded, recorded in provenance.
+	ContextSource string
+	// DockerfileSource is the --dockerfile value before kaniko copied the
+	// Dockerfile, recorded in provenance.
+	DockerfileSource string
 }
 
 type KanikoGitOptions struct {

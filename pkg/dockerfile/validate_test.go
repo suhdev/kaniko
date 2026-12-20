@@ -66,9 +66,8 @@ FROM busybox
 			dockerfile: "# syntax=docker.io/docker/dockerfile:1@sha256:4c68376a702446fc3c79af22de146a148bc3367e73c25a5803d453b6b3f722fb\nFROM busybox\n",
 		},
 		{
-			name:       "FROM --platform",
+			name:       "FROM --platform is supported",
 			dockerfile: "FROM --platform=$BUILDPLATFORM busybox\n",
-			want:       []string{"1:FROM --platform:warning"},
 		},
 		{
 			name: "RUN --mount types are supported",
