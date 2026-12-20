@@ -18,6 +18,7 @@ package executor
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -49,11 +50,21 @@ func (s *CompositeCache) Key() string {
 	return strings.Join(s.keys, "-")
 }
 
-// Hash returns the composite key in a string SHA256 format.
+// Hash returns the composite key in a string SHA256 format. Every key is
+// prefixed with its length, so that keys which join to the same string, such
+// as "a-b","c" and "a","b-c", still hash differently.
 func (s *CompositeCache) Hash() (string, error) {
-	return util.SHA256(strings.NewReader(s.Key()))
+	h := sha256.New()
+	for _, k := range s.keys {
+		fmt.Fprintf(h, "%d:%s\x00", len(k), k)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// AddPath adds the hash of the file or directory at p to the key. The hash
+// covers the path relative to the root of context, so that renaming a file
+// that a wildcard matches changes the key, and for a directory the names,
+// modes, owners and contents of everything below it.
 func (s *CompositeCache) AddPath(p string, context util.FileContext) error {
 	sha := sha256.New()
 	fi, err := os.Lstat(p)
@@ -82,12 +93,22 @@ func (s *CompositeCache) AddPath(p string, context util.FileContext) error {
 	if err != nil {
 		return err
 	}
-	if _, err := sha.Write([]byte(fh)); err != nil {
-		return err
-	}
+	fmt.Fprintf(sha, "%s\x00%s", contextRelPath(p, context), fh)
 
 	s.keys = append(s.keys, fmt.Sprintf("%x", sha.Sum(nil)))
 	return nil
+}
+
+// contextRelPath returns p relative to the root of context, or its base name
+// when it is not below it, so that keys do not depend on where the build
+// context is on disk.
+func contextRelPath(p string, context util.FileContext) string {
+	if context.Root != "" {
+		if rel, err := filepath.Rel(context.Root, p); err == nil {
+			return filepath.ToSlash(rel)
+		}
+	}
+	return filepath.Base(p)
 }
 
 // HashDir returns a hash of the directory.
@@ -107,9 +128,11 @@ func hashDir(p string, context util.FileContext) (bool, string, error) {
 		if err != nil {
 			return err
 		}
-		if _, err := sha.Write([]byte(fileHash)); err != nil {
+		rel, err := filepath.Rel(p, path)
+		if err != nil {
 			return err
 		}
+		fmt.Fprintf(sha, "%s\x00%s\x00", filepath.ToSlash(rel), fileHash)
 		empty = false
 		return nil
 	}); err != nil {

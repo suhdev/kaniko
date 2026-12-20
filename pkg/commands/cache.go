@@ -29,3 +29,12 @@ type caching struct {
 func (c caching) Layer() v1.Layer {
 	return c.layer
 }
+
+// unwrapLayer returns the layer that a wrapper such as a prefetched cache
+// layer reads ahead of, so that the image keeps the registry's layer.
+func unwrapLayer(l v1.Layer) v1.Layer {
+	if u, ok := l.(interface{ Unwrap() v1.Layer }); ok {
+		return u.Unwrap()
+	}
+	return l
+}

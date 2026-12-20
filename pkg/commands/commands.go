@@ -120,4 +120,6 @@ type CacheKeyExtender interface {
 // layer does not depend on the layers below it, so its cache key does not either.
 type LinkedCommand interface {
 	IsLinked() bool
+	// Chown returns the unexpanded --chown value of the command.
+	Chown() string
 }

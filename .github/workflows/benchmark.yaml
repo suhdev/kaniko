@@ -1,4 +1,4 @@
-name: Snapshot benchmark
+name: Benchmarks
 
 # Runs on demand: from the Actions tab, or on a pull request by adding the
 # `benchmark` label. Results are compared with the pull request's base branch
@@ -61,3 +61,26 @@ jobs:
       with:
         name: snapshot-benchmark
         path: out/benchmark/
+
+  cache:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'benchmark')
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+    - name: Benchmark cache lookups
+      run: |
+        make benchmark-cache | tee cache-benchmark.txt
+        {
+          echo "## Cache lookup benchmark ($(nproc) CPUs)"
+          echo
+          echo "16 cached layers of 2 MiB behind 20 ms of registry latency per request."
+          echo
+          echo '```'
+          grep '^Benchmark' cache-benchmark.txt
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"

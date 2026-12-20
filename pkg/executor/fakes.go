@@ -21,6 +21,8 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"slices"
+	"sync"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/types"
@@ -32,6 +34,12 @@ type fakeSnapShotter struct {
 	file        string
 	tarPath     string
 	initialized bool
+	absorbed    []string
+}
+
+func (f *fakeSnapShotter) Absorb(files []string) error {
+	f.absorbed = append(f.absorbed, files...)
+	return nil
 }
 
 func (f *fakeSnapShotter) Init() error {
@@ -127,14 +135,17 @@ type fakeLayerCache struct {
 	retrieve     bool
 	receivedKeys []string
 	img          v1.Image
-	keySequence  []string
+	// keySequence holds the keys that are in the cache, when set.
+	keySequence []string
+	mu          sync.Mutex
 }
 
 func (f *fakeLayerCache) RetrieveLayer(key string) (v1.Image, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.receivedKeys = append(f.receivedKeys, key)
 	if len(f.keySequence) > 0 {
-		if f.keySequence[0] == key {
-			f.keySequence = f.keySequence[1:]
+		if slices.Contains(f.keySequence, key) {
 			return f.img, nil
 		}
 		return f.img, errors.New("could not find layer")

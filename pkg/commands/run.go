@@ -254,7 +254,7 @@ func (cr *CachingRunCommand) ExecuteCommand(config *v1.Config, buildArgs *docker
 		return fmt.Errorf("expected %d layers but got %d", 1, len(layers))
 	}
 
-	cr.layer = layers[0]
+	cr.layer = unwrapLayer(layers[0])
 
 	cr.extractedFiles, err = util.GetFSFromLayers(
 		kConfig.RootDir,

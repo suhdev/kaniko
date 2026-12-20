@@ -36,8 +36,8 @@ import (
 //
 // Directories are read concurrently, so changeFunc must be safe for
 // concurrent use. Ignore-listed paths are skipped together with everything
-// below them. Paths below a directory that cannot be read are not reported
-// as deleted.
+// below them. Paths below a directory that cannot be read, and ignored paths
+// with everything below them, are not reported as deleted.
 //
 // It times out after 90 minutes, which can be changed with the
 // SNAPSHOT_TIMEOUT_DURATION environment variable.
@@ -94,6 +94,7 @@ type parallelWalker struct {
 	existing   map[string]struct{}
 	found      []string
 	unreadable []string
+	ignored    []string
 }
 
 func walkParallel(dir string, existing map[string]struct{}, changeFunc func(string) (bool, error), workers int) ([]string, map[string]struct{}) {
@@ -120,6 +121,17 @@ func walkParallel(dir string, existing map[string]struct{}, changeFunc func(stri
 		prefix := d + string(filepath.Separator)
 		for p := range w.existing {
 			if strings.HasPrefix(p, prefix) {
+				delete(w.existing, p)
+			}
+		}
+	}
+	// What an ignored path holds was not looked at, so it was not deleted
+	// either: a file that COPY wrote into a VOLUME stays in the image even
+	// though later changes below the volume are not snapshotted.
+	for _, d := range w.ignored {
+		prefix := d + string(filepath.Separator)
+		for p := range w.existing {
+			if p == d || strings.HasPrefix(p, prefix) {
 				delete(w.existing, p)
 			}
 		}
@@ -170,6 +182,9 @@ func (w *parallelWalker) walkDir(dir string) {
 		path := filepath.Join(dir, e.Name())
 		if w.ignore.match(path) {
 			logrus.Tracef("Skipping %s, as it is ignored", path)
+			w.mu.Lock()
+			w.ignored = append(w.ignored, path)
+			w.mu.Unlock()
 			continue
 		}
 		if !w.visit(path, &found) {
