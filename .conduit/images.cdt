@@ -6,58 +6,140 @@
 //   kaniko-executor:<tag>-slim   the executor without credential helpers
 //   kaniko-warmer:<tag>          the cache warmer
 //
-// - pull requests (not from forks, so strangers can't spend MicroVM time):
+// - pull requests (not from forks, so strangers can't use the worker):
 //   build all four images, push nothing.
 // - push to main: push them tagged with the commit SHA.
 // - tag v*: push them tagged with the version (`v1.2.3`, `v1.2.3-debug`,
 //   `v1.2.3-slim`) and move `latest`, `debug` and `slim` to them.
 //
-// Images are linux/amd64 only. The build compiles the executor from the
-// checkout and builds with `--root-dir` (see .conduit/scripts/build-images.sh).
+// Images are linux/amd64 only. Every step runs `on docker`, the worker with
+// Docker, where std.oci builds with BuildKit: stages build in parallel and
+// the Go caches (`RUN --mount=type=cache`) persist between runs.
 // Setup: connect the repository on conduit.suh.dev and set the project
 // secret DOCR (`<token>:<token>`, a DigitalOcean token with registry write).
 
 import std.git.checkout
+import std.oci.{build_images, push_image}
 
 pipeline images {
   on push(branch: "main")
   on tag("v*")
   on pull_request(target: "main", from_fork: false)
 
-  let src = checkout(rev: event.commit)
+  let src = checkout(rev: event.commit) on docker
 
   when event is Push {
-    let pushed = publish_images(
-      src: src.tree,
-      version: "v0.0.0-dev+${src.commit.sha}",
-      commit: src.commit.sha,
-      registry: "registry.digitalocean.com/studyhut",
-      tag: src.commit.sha,
-      floating: false,
+    let built = build_images(
+      context: src.tree,
+      dockerfile: src.tree / "deploy/Dockerfile",
+      targets: ["kaniko-executor", "kaniko-debug", "kaniko-slim", "kaniko-warmer"],
+      args: { VERSION: "v0.0.0-dev+${src.commit.sha}", COMMIT: src.commit.sha },
+    ) on docker named "Build images"
+    let executor = push_image(
+      image: built.images["kaniko-executor"],
+      repo: "registry.digitalocean.com/studyhut/kaniko-executor",
       creds: secrets.DOCR,
-    ) on xlarge named "Build and push images"
-    output digests = pushed.digests
+      tag: src.commit.sha,
+    ) on docker
+    let debug = push_image(
+      image: built.images["kaniko-debug"],
+      repo: "registry.digitalocean.com/studyhut/kaniko-executor",
+      creds: secrets.DOCR,
+      tag: "${src.commit.sha}-debug",
+    ) on docker
+    let slim = push_image(
+      image: built.images["kaniko-slim"],
+      repo: "registry.digitalocean.com/studyhut/kaniko-executor",
+      creds: secrets.DOCR,
+      tag: "${src.commit.sha}-slim",
+    ) on docker
+    let warmer = push_image(
+      image: built.images["kaniko-warmer"],
+      repo: "registry.digitalocean.com/studyhut/kaniko-warmer",
+      creds: secrets.DOCR,
+      tag: src.commit.sha,
+    ) on docker
+    output executor_image = executor.ref
+    output debug_image = debug.ref
+    output slim_image = slim.ref
+    output warmer_image = warmer.ref
   }
 
   when event is Tag {
-    let pushed = publish_images(
-      src: src.tree,
-      version: event.name,
-      commit: src.commit.sha,
-      registry: "registry.digitalocean.com/studyhut",
-      tag: event.name,
-      floating: true,
+    let built = build_images(
+      context: src.tree,
+      dockerfile: src.tree / "deploy/Dockerfile",
+      targets: ["kaniko-executor", "kaniko-debug", "kaniko-slim", "kaniko-warmer"],
+      args: { VERSION: event.name, COMMIT: src.commit.sha },
+    ) on docker named "Build images"
+    let executor = push_image(
+      image: built.images["kaniko-executor"],
+      repo: "registry.digitalocean.com/studyhut/kaniko-executor",
       creds: secrets.DOCR,
-    ) on xlarge named "Build and push release images"
-    output release_digests = pushed.digests
+      tag: event.name,
+    ) on docker
+    let debug = push_image(
+      image: built.images["kaniko-debug"],
+      repo: "registry.digitalocean.com/studyhut/kaniko-executor",
+      creds: secrets.DOCR,
+      tag: "${event.name}-debug",
+    ) on docker
+    let slim = push_image(
+      image: built.images["kaniko-slim"],
+      repo: "registry.digitalocean.com/studyhut/kaniko-executor",
+      creds: secrets.DOCR,
+      tag: "${event.name}-slim",
+    ) on docker
+    let warmer = push_image(
+      image: built.images["kaniko-warmer"],
+      repo: "registry.digitalocean.com/studyhut/kaniko-warmer",
+      creds: secrets.DOCR,
+      tag: event.name,
+    ) on docker
+    // The floating tags move only once the versioned ones are in place.
+    let executor_floating = push_image(
+      image: built.images["kaniko-executor"],
+      repo: "registry.digitalocean.com/studyhut/kaniko-executor",
+      creds: secrets.DOCR,
+      tag: "latest",
+    ) on docker after executor
+    let debug_floating = push_image(
+      image: built.images["kaniko-debug"],
+      repo: "registry.digitalocean.com/studyhut/kaniko-executor",
+      creds: secrets.DOCR,
+      tag: "debug",
+    ) on docker after debug
+    let slim_floating = push_image(
+      image: built.images["kaniko-slim"],
+      repo: "registry.digitalocean.com/studyhut/kaniko-executor",
+      creds: secrets.DOCR,
+      tag: "slim",
+    ) on docker after slim
+    let warmer_floating = push_image(
+      image: built.images["kaniko-warmer"],
+      repo: "registry.digitalocean.com/studyhut/kaniko-warmer",
+      creds: secrets.DOCR,
+      tag: "latest",
+    ) on docker after warmer
+    output floating = [
+      executor_floating.ref,
+      debug_floating.ref,
+      slim_floating.ref,
+      warmer_floating.ref,
+    ]
+    output release_executor_image = executor.ref
+    output release_debug_image = debug.ref
+    output release_slim_image = slim.ref
+    output release_warmer_image = warmer.ref
   }
 
   when event is PullRequest {
-    let built = check_images(
-      src: src.tree,
-      version: "v0.0.0-dev+${src.commit.sha}",
-      commit: src.commit.sha,
-    ) on xlarge named "Build images"
-    output log = built.log
+    let built = build_images(
+      context: src.tree,
+      dockerfile: src.tree / "deploy/Dockerfile",
+      targets: ["kaniko-executor", "kaniko-debug", "kaniko-slim", "kaniko-warmer"],
+      args: { VERSION: "v0.0.0-dev+${src.commit.sha}", COMMIT: src.commit.sha },
+    ) on docker named "Build images"
+    output images = built.images
   }
 }
