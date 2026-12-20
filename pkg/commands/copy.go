@@ -56,6 +56,12 @@ func (c *CopyCommand) ExecuteCommand(config *v1.Config, buildArgs *dockerfile.Bu
 	if err != nil {
 		return fmt.Errorf("getting user group from chown: %w", err)
 	}
+	if c.cmd.Chown == "" && c.cmd.From == "" {
+		// Like Docker, files from the build context belong to root unless
+		// --chown says otherwise, whoever owns them on disk. COPY --from
+		// keeps the owners the files have in their stage.
+		uid, gid = 0, 0
+	}
 
 	chmod, useDefaultChmod, err := util.GetChmod(c.cmd.Chmod, replacementEnvs)
 	if err != nil {
