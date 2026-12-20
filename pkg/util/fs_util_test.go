@@ -1572,3 +1572,30 @@ func Test_setFileTimes(t *testing.T) {
 		})
 	}
 }
+
+// A directory named kaniko that isn't the kaniko directory is saved for later
+// stages like any other (it used to be skipped, so saving /rootfs/kaniko
+// failed).
+func TestCopyFileOrSymlink_dirNamedKaniko(t *testing.T) {
+	root := t.TempDir()
+	dest := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "rootfs", "kaniko", ".docker"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(root, "rootfs", "kaniko"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := CopyFileOrSymlink("/rootfs", dest, root); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(filepath.Join(dest, "rootfs", "kaniko"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o777 {
+		t.Errorf("mode %v, want 0777", fi.Mode().Perm())
+	}
+	if _, err := os.Stat(filepath.Join(dest, "rootfs", "kaniko", ".docker")); err != nil {
+		t.Error(err)
+	}
+}

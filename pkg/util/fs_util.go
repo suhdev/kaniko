@@ -95,15 +95,14 @@ var ignorelist = append([]IgnoreListEntry{{Path: filepath.Clean(config.KanikoDir
 
 var volumes = []string{}
 
-// skipKanikoDir opts to skip the '/kaniko' dir for otiai10.copy which should be ignored in root
-// It also skips ignored paths, such as /proc, /dev and volumes, which are not
-// part of the image: copying /proc of a running container fails.
+// skipKanikoDir opts to skip the kaniko directory (/kaniko, or --kaniko-dir)
+// for otiai10.copy, along with the other ignored paths, such as /proc, /dev and
+// volumes, which are not part of the image: copying /proc of a running
+// container fails. The kaniko directory is on the ignore list, so an image's
+// own directory named kaniko (such as /rootfs/kaniko) is copied like any other.
 var skipKanikoDir = otiai10Cpy.Options{
 	Skip: func(info os.FileInfo, src, dest string) (bool, error) {
-		if CheckIgnoreList(src) {
-			return true, nil
-		}
-		return strings.HasSuffix(src, "/kaniko"), nil
+		return CheckIgnoreList(src), nil
 	},
 }
 

@@ -1,0 +1,63 @@
+// Builds kaniko's images from deploy/Dockerfile with Conduit and pushes them
+// to DigitalOcean's registry, registry.digitalocean.com/studyhut:
+//
+//   kaniko-executor:<tag>        the executor
+//   kaniko-executor:<tag>-debug  the executor with a busybox shell
+//   kaniko-executor:<tag>-slim   the executor without credential helpers
+//   kaniko-warmer:<tag>          the cache warmer
+//
+// - pull requests (not from forks, so strangers can't spend MicroVM time):
+//   build all four images, push nothing.
+// - push to main: push them tagged with the commit SHA.
+// - tag v*: push them tagged with the version (`v1.2.3`, `v1.2.3-debug`,
+//   `v1.2.3-slim`) and move `latest`, `debug` and `slim` to them.
+//
+// Images are linux/amd64 only. The build compiles the executor from the
+// checkout and builds with `--root-dir` (see .conduit/scripts/build-images.sh).
+// Setup: connect the repository on conduit.suh.dev and set the project
+// secret DOCR (`<token>:<token>`, a DigitalOcean token with registry write).
+
+import std.git.checkout
+
+pipeline images {
+  on push(branch: "main")
+  on tag("v*")
+  on pull_request(target: "main", from_fork: false)
+
+  let src = checkout(rev: event.commit)
+
+  when event is Push {
+    let pushed = publish_images(
+      src: src.tree,
+      version: "v0.0.0-dev+${src.commit.sha}",
+      commit: src.commit.sha,
+      registry: "registry.digitalocean.com/studyhut",
+      tag: src.commit.sha,
+      floating: false,
+      creds: secrets.DOCR,
+    ) on large named "Build and push images"
+    output digests = pushed.digests
+  }
+
+  when event is Tag {
+    let pushed = publish_images(
+      src: src.tree,
+      version: event.name,
+      commit: src.commit.sha,
+      registry: "registry.digitalocean.com/studyhut",
+      tag: event.name,
+      floating: true,
+      creds: secrets.DOCR,
+    ) on large named "Build and push release images"
+    output release_digests = pushed.digests
+  }
+
+  when event is PullRequest {
+    let built = check_images(
+      src: src.tree,
+      version: "v0.0.0-dev+${src.commit.sha}",
+      commit: src.commit.sha,
+    ) on large named "Build images"
+    output log = built.log
+  }
+}

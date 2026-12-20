@@ -1,0 +1,51 @@
+// Components that build kaniko's images, with .conduit/scripts/build-images.sh.
+// They run in the golang image deploy/Dockerfile builds with (same digest),
+// compile the executor from the checkout and build all four images with it.
+
+/// Builds the executor, debug, slim and warmer images without pushing
+/// them, to check that they build. `log` lists what was built.
+#[default_timeout(45m)]
+component check_images(src: Dir, version: String, commit: String) -> (log: Dir)
+  effects [net]
+{
+  run container("docker.io/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50") {
+    env SRC "/in/src"
+    env VERSION version
+    env COMMIT commit
+    env OUT "/out/log"
+    cmd "sh /in/src/.conduit/scripts/build-images.sh"
+    cmd "echo built > /out/log/done"
+  }
+}
+
+/// Builds the four images and pushes them to `registry`: executor as
+/// `kaniko-executor:<tag>`, debug as `kaniko-executor:<tag>-debug`, slim as
+/// `kaniko-executor:<tag>-slim` and warmer as `kaniko-warmer:<tag>`. With
+/// `floating`, also as `latest`, `debug`, `slim` and `latest`. `creds` is
+/// `<user>:<password>` for the registry. `digests` holds one file per
+/// target with the pushed manifest digest.
+#[default_timeout(45m)]
+#[declassifies]
+impure component publish_images(
+  src: Dir,
+  version: String,
+  commit: String,
+  registry: String,
+  tag: String,
+  floating: Bool,
+  creds: Secret<String>,
+) -> (digests: Dir)
+  effects [net, secrets, publish]
+{
+  run container("docker.io/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50") {
+    env SRC "/in/src"
+    env VERSION version
+    env COMMIT commit
+    env REGISTRY registry
+    env TAG tag
+    env FLOATING floating
+    env DOCR_CREDS creds
+    env OUT "/out/digests"
+    cmd "sh /in/src/.conduit/scripts/build-images.sh"
+  }
+}
