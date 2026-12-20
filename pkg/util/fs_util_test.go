@@ -64,6 +64,8 @@ func Test_DetectFilesystemSkiplist(t *testing.T) {
 		{"/dev/pts", false},
 		{"/sys", false},
 		{"/etc/mtab", false},
+		{"/.dockerenv", false},
+		{"/.containerenv", false},
 		{"/tmp/apt-key-gpghome", true},
 	}
 	actualSkiplist := ignorelist
@@ -1490,6 +1492,14 @@ func TestInitIgnoreList(t *testing.T) {
 		},
 		{
 			Path:            "/etc/mtab",
+			PrefixMatchOnly: false,
+		},
+		{
+			Path:            "/.dockerenv",
+			PrefixMatchOnly: false,
+		},
+		{
+			Path:            "/.containerenv",
 			PrefixMatchOnly: false,
 		},
 		{

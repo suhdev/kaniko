@@ -133,6 +133,9 @@ func (a *AddCommand) ExecuteCommand(config *v1.Config, buildArgs *dockerfile.Bui
 				if err != nil {
 					return fmt.Errorf("determining dest for tar: %w", err)
 				}
+				if tarDest, err = prepareDestination(tarDest, false); err != nil {
+					return err
+				}
 				logrus.Infof("Unpacking local tar archive %s to %s", src, tarDest)
 				extractedFiles, err := util.UnpackLocalTarArchive(fullPath, tarDest)
 				if err != nil {
@@ -197,14 +200,20 @@ func (a *AddCommand) addRemoteFile(src, dest, workingDir string, envs []string, 
 			if err != nil {
 				return nil, fmt.Errorf("determining dest for tar: %w", err)
 			}
+			if tarDest, err = prepareDestination(tarDest, false); err != nil {
+				return nil, err
+			}
 			logrus.Infof("Unpacking remote tar archive %s to %s", src, tarDest)
 			return util.UnpackLocalTarArchive(archive, tarDest)
 		}
 		logrus.Warnf("ADD --unpack: %s is not a tar archive, adding it as a file", src)
 	}
 
-	urlDest, err := util.URLDestinationFilepath(src, dest, workingDir, envs)
+	urlDest, err := util.URLDestinationFilepath(src, dest, copyCwd(workingDir), envs)
 	if err != nil {
+		return nil, err
+	}
+	if urlDest, err = prepareDestination(urlDest, false); err != nil {
 		return nil, err
 	}
 	logrus.Infof("Adding remote URL %s to %s", src, urlDest)
@@ -235,6 +244,9 @@ func (a *AddCommand) addGitSource(src *util.GitSource, dest, workingDir string, 
 	destDir := dest
 	if !filepath.IsAbs(destDir) {
 		destDir = filepath.Join(copyCwd(workingDir), destDir)
+	}
+	if destDir, err = prepareDestination(destDir, false); err != nil {
+		return nil, err
 	}
 	logrus.Infof("Adding git source %s at commit %s to %s", src.Remote, commit, destDir)
 	if err := util.MkdirAllWithPermissions(destDir, 0o755, max(uid, 0), max(gid, 0)); err != nil {

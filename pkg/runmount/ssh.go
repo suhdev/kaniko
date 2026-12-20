@@ -28,6 +28,8 @@ import (
 	"github.com/sirupsen/logrus"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
+
+	"github.com/suhdev/kaniko/pkg/util"
 )
 
 // ssh serves the SSH agent given with --ssh on a socket at target. A forwarded
@@ -64,7 +66,7 @@ func (s *Session) ssh(m *instructions.Mount, target string, first bool) error {
 	srv.wg.Add(1)
 	go srv.serve()
 	if first {
-		s.env = append(s.env, "SSH_AUTH_SOCK="+target)
+		s.env = append(s.env, "SSH_AUTH_SOCK="+util.ContainerPath(target))
 	}
 	return nil
 }

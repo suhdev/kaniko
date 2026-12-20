@@ -126,7 +126,14 @@ func (c *Config) Setup(req Request) (_ *Session, err error) {
 	})
 
 	for _, im := range mounts {
-		var err error
+		target := im.target
+		if target != "" {
+			// With --root-dir the target is inside the root directory.
+			if target, err = util.ImageParentPath(target); err != nil {
+				return nil, err
+			}
+		}
+		im.target = target
 		switch im.m.Type {
 		case instructions.MountTypeBind:
 			err = s.bind(im.m, im.target, req.Context)

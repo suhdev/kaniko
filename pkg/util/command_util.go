@@ -176,6 +176,20 @@ func IsDestDir(path string) bool {
 	return fileInfo.IsDir()
 }
 
+// IsImageDestDir is IsDestDir for a path of the image being built, which
+// with --root-dir is inside the root directory.
+func IsImageDestDir(path string) bool {
+	if !config.InRootDir() || !filepath.IsAbs(path) {
+		return IsDestDir(path)
+	}
+	if hostPath, err := ImagePath(path); err == nil {
+		if fi, err := os.Stat(hostPath); err == nil {
+			return fi.IsDir()
+		}
+	}
+	return strings.HasSuffix(path, pathSeparator) || path == "."
+}
+
 // DestinationFilepath returns the destination filepath from the build context to the image filesystem
 // If source is a file:
 //
@@ -198,7 +212,7 @@ func DestinationFilepath(src, dest, cwd string) (string, error) {
 			newDest += pathSeparator
 		}
 	}
-	if IsDestDir(newDest) {
+	if IsImageDestDir(newDest) {
 		newDest = filepath.Join(newDest, srcFileName)
 	}
 
@@ -211,7 +225,7 @@ func DestinationFilepath(src, dest, cwd string) (string, error) {
 
 // URLDestinationFilepath gives the destination a file from a remote URL should be saved to
 func URLDestinationFilepath(rawurl, dest, cwd string, envs []string) (string, error) {
-	if !IsDestDir(dest) {
+	if !IsImageDestDir(dest) {
 		if !filepath.IsAbs(dest) {
 			return filepath.Join(cwd, dest), nil
 		}
@@ -248,7 +262,7 @@ func IsSrcsValid(srcsAndDest instructions.SourcesAndDest, resolvedSources []stri
 			}
 			totalSrcs++
 		}
-		if totalSrcs > 1 && !IsDestDir(dest) {
+		if totalSrcs > 1 && !IsImageDestDir(dest) {
 			return errors.New("when specifying multiple sources in a COPY command, destination must be a directory and end in '/'")
 		}
 	}
@@ -293,7 +307,7 @@ func IsSrcsValid(srcsAndDest instructions.SourcesAndDest, resolvedSources []stri
 	}
 	// If there are wildcards, and the destination is a file, there must be exactly one file to copy over,
 	// Otherwise, return an error
-	if !IsDestDir(dest) && totalFiles > 1 {
+	if !IsImageDestDir(dest) && totalFiles > 1 {
 		return errors.New("when specifying multiple sources in a COPY command, destination must be a directory and end in '/'")
 	}
 	return nil
@@ -438,14 +452,14 @@ func getGID(groupStr string) (uint32, error) {
 
 // getGIDFromName tries to parse the groupStr into an existing group.
 func getGIDFromName(groupStr string) (uint32, error) {
-	group, err := user.LookupGroup(groupStr)
+	group, err := lookupGroup(groupStr)
 	if err != nil {
 		// unknown group error could relate to a non existing group
 		var groupErr user.UnknownGroupError
 		if errors.As(err, &groupErr) {
 			return getGID(groupStr)
 		}
-		group, err = user.LookupGroupId(groupStr)
+		group, err = lookupGroupID(groupStr)
 		if err != nil {
 			return getGID(groupStr)
 		}
@@ -464,7 +478,7 @@ func (e fallbackToUIDErrorType) Error() string {
 // LookupUser will try to lookup the userStr inside the passwd file.
 // If the user does not exists, the function will fallback to parsing the userStr as an uid.
 func LookupUser(userStr string) (*user.User, error) {
-	userObj, err := user.Lookup(userStr)
+	userObj, err := lookupUser(userStr)
 	if err != nil {
 		unknownUserErr := new(user.UnknownUserError)
 		// only return if it's not an unknown user error or the passwd file does not exist
@@ -473,7 +487,7 @@ func LookupUser(userStr string) (*user.User, error) {
 		}
 
 		// Lookup by id
-		userObj, err = user.LookupId(userStr)
+		userObj, err = lookupUserID(userStr)
 		if err != nil {
 			uid, err := getUID(userStr)
 			if err != nil {

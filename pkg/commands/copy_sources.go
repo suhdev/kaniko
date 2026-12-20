@@ -207,27 +207,50 @@ func withExcludes(fileContext util.FileContext, src, fullPath string, excludes [
 	return ctx
 }
 
-// prepareDestination returns the path to write a copied file or directory to.
+// prepareDestination returns the path on disk to write a copied file or
+// directory to, for the destination destPath in the image.
 //
 // Without --link a symlinked destination directory is followed, as the classic
 // builder does. With --link the layer must not depend on the content below it,
 // so, like BuildKit merging the linked layer over its base, a symlink in the
 // destination path is replaced by a real directory.
+//
+// It refuses destinations inside the kaniko directory, so that a build can
+// never overwrite kaniko's executor, credential helpers or certificates.
 func prepareDestination(destPath string, link bool) (string, error) {
-	if !link {
-		resolved, err := resolveIfSymlink(destPath)
-		if err != nil {
-			return "", fmt.Errorf("resolving dest symlink: %w", err)
-		}
-		return resolved, nil
-	}
 	if !filepath.IsAbs(destPath) {
 		return "", errors.New("dest path must be abs")
 	}
+	var dest string
+	var err error
+	switch {
+	case link:
+		dest, err = replaceDestinationSymlinks(destPath)
+	case kConfig.InRootDir():
+		dest, err = util.ImagePath(destPath)
+	default:
+		dest, err = resolveIfSymlink(destPath)
+	}
+	if err != nil {
+		return "", fmt.Errorf("resolving dest symlink: %w", err)
+	}
+	if err := util.CheckDestination(dest); err != nil {
+		return "", err
+	}
+	return dest, nil
+}
+
+// replaceDestinationSymlinks replaces every symlink in destPath by a directory,
+// for COPY --link, and returns the path of destPath on disk.
+func replaceDestinationSymlinks(destPath string) (string, error) {
 	trailing := strings.HasSuffix(destPath, "/")
 	clean := filepath.Clean(destPath)
-	current := "/"
+	root := filepath.Clean(kConfig.RootDir)
+	current := root
 	for _, part := range strings.Split(strings.TrimPrefix(clean, "/"), "/") {
+		if part == "" {
+			continue
+		}
 		current = filepath.Join(current, part)
 		fi, err := os.Lstat(current)
 		if errors.Is(err, os.ErrNotExist) {
@@ -243,7 +266,7 @@ func prepareDestination(destPath string, link bool) (string, error) {
 		if err := os.Remove(current); err != nil {
 			return "", err
 		}
-		if current == clean && !trailing {
+		if current == filepath.Join(root, clean) && !trailing {
 			// The destination itself: the copy creates it.
 			break
 		}
@@ -251,7 +274,11 @@ func prepareDestination(destPath string, link bool) (string, error) {
 			return "", err
 		}
 	}
-	return destPath, nil
+	dest := filepath.Join(root, clean)
+	if trailing && dest != "/" {
+		dest += "/"
+	}
+	return dest, nil
 }
 
 // copyHeredocs creates the files of COPY <<EOF heredoc sources.
@@ -267,7 +294,7 @@ func copyHeredocs(sd instructions.SourcesAndDest, envs []string, opts copyOption
 			dest += "/"
 		}
 	}
-	if len(sd.SourcePaths)+len(sd.SourceContents) > 1 && !util.IsDestDir(dest) {
+	if len(sd.SourcePaths)+len(sd.SourceContents) > 1 && !util.IsImageDestDir(dest) {
 		return nil, errors.New("when specifying multiple sources in a COPY command, destination must be a directory and end in '/'")
 	}
 
@@ -345,7 +372,7 @@ func copyExtraCacheKeys(sd instructions.SourcesAndDest, envs []string) ([]string
 // copyCwd returns the directory relative destinations are resolved against.
 func copyCwd(workingDir string) string {
 	if workingDir == "" {
-		return kConfig.RootDir
+		return "/"
 	}
 	return workingDir
 }
