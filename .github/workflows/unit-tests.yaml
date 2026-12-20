@@ -25,14 +25,7 @@ jobs:
         go-version-file: go.mod
     - name: go vet
       run: make vet
-    - name: Start MinIO for the S3-compatible build context test
-      run: |
-        docker run -d --name minio -p 127.0.0.1:9000:9000 docker.io/minio/minio:latest server /data
-        for i in $(seq 60); do curl -sf http://127.0.0.1:9000/minio/health/live && exit 0; sleep 1; done
-        docker logs minio; exit 1
     - name: Unit tests, boilerplate and gofmt checks
-      env:
-        KANIKO_TEST_S3_ENDPOINT: http://127.0.0.1:9000
       run: make test
     - name: Snapshotting works with GODEBUG=fips140=only
       run: make test-fips

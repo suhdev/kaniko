@@ -42,6 +42,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/static"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/google/go-containerregistry/pkg/v1/types"
+	"github.com/johannesboyne/gofakes3"
+	"github.com/johannesboyne/gofakes3/backend/s3mem"
 	kConfig "github.com/suhdev/kaniko/pkg/config"
 )
 
@@ -124,33 +126,39 @@ func TestS3ContextCustomEndpoint(t *testing.T) {
 	}
 }
 
-// TestS3ContextMinIO runs against a real MinIO when KANIKO_TEST_S3_ENDPOINT
-// is set (CI starts one), with minioadmin credentials.
-func TestS3ContextMinIO(t *testing.T) {
-	endpoint := os.Getenv("KANIKO_TEST_S3_ENDPOINT")
-	if endpoint == "" {
-		t.Skip("KANIKO_TEST_S3_ENDPOINT not set")
-	}
+// TestS3ContextS3CompatibleServer uploads a context to an in-process
+// S3-compatible server (gofakes3, which speaks the S3 REST API the way MinIO
+// does) with the AWS SDK and builds the context from it with the
+// --s3-endpoint and --s3-force-path-style flags.
+func TestS3ContextS3CompatibleServer(t *testing.T) {
+	srv := httptest.NewServer(gofakes3.New(s3mem.New()).Server())
+	defer srv.Close()
 	t.Setenv("AWS_ACCESS_KEY_ID", "minioadmin")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "minioadmin")
+	t.Setenv("AWS_CONFIG_FILE", "/dev/null")
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_REGION", "")
+
 	ctx := context.Background()
 	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion("us-east-1"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
-		o.BaseEndpoint = aws.String(endpoint)
+		o.BaseEndpoint = aws.String(srv.URL)
 		o.UsePathStyle = true
 	})
-	if _, err := client.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("kaniko-ctx")}); err != nil && !strings.Contains(err.Error(), "BucketAlreadyOwnedByYou") {
+	if _, err := client.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("kaniko-ctx")}); err != nil {
 		t.Fatal(err)
 	}
 	archive := contextTarGz(t, map[string]string{"Dockerfile": "FROM busybox\n", "app/main.sh": "echo hi\n"})
-	if _, err := client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("kaniko-ctx"), Key: aws.String("ctx.tar.gz"), Body: bytes.NewReader(archive)}); err != nil {
+	if _, err := client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String("kaniko-ctx"), Key: aws.String("team/ctx.tar.gz"), Body: bytes.NewReader(archive)}); err != nil {
 		t.Fatal(err)
 	}
+
 	dir := withBuildContextDir(t)
-	bc, err := GetBuildContext("s3://kaniko-ctx/ctx.tar.gz", BuildOptions{S3Endpoint: endpoint, S3ForcePathStyle: true})
+	bc, err := GetBuildContext("s3://kaniko-ctx/team/ctx.tar.gz", BuildOptions{S3Endpoint: srv.URL, S3ForcePathStyle: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,6 +167,19 @@ func TestS3ContextMinIO(t *testing.T) {
 	}
 	checkFile(t, dir, "Dockerfile", "FROM busybox\n")
 	checkFile(t, dir, "app/main.sh", "echo hi\n")
+
+	// The environment fallbacks still work.
+	t.Setenv("S3_ENDPOINT", srv.URL)
+	t.Setenv("S3_FORCE_PATH_STYLE", "true")
+	dir = withBuildContextDir(t)
+	bc, err = GetBuildContext("s3://kaniko-ctx/team/ctx.tar.gz", BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bc.UnpackTarFromBuildContext(); err != nil {
+		t.Fatal(err)
+	}
+	checkFile(t, dir, "Dockerfile", "FROM busybox\n")
 }
 
 func ociRegistry(t *testing.T) string {
