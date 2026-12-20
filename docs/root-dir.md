@@ -77,6 +77,11 @@ kaniko's own mounts, so removing them never affects kaniko's container. Like
 the mounts of a container, these paths are never part of a layer, and they
 are left out when a stage's files are copied with `COPY --from`.
 
+Mounting also needs a security profile that allows it: Docker's default
+AppArmor profile denies every mount, even with `CAP_SYS_ADMIN`, so run such a
+container with `--security-opt apparmor=unconfined` (or a profile that allows
+these mounts) when `RUN` commands need `/proc`.
+
 Without `/proc`, some tools fail (for example anything that reads
 `/proc/self/exe` or `/proc/cpuinfo`). Grant `CAP_SYS_ADMIN` when you need it,
 or build in kaniko's own root instead.
