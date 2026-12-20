@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
 	"github.com/sirupsen/logrus"
@@ -58,72 +57,35 @@ func (c *CopyCommand) ExecuteCommand(config *v1.Config, buildArgs *dockerfile.Bu
 		return fmt.Errorf("getting user group from chown: %w", err)
 	}
 
-	// sources from the Copy command are resolved with wildcards {*?[}
-	srcs, dest, err := util.ResolveEnvAndWildcards(c.cmd.SourcesAndDest, c.fileContext, replacementEnvs)
-	if err != nil {
-		return fmt.Errorf("resolving src: %w", err)
-	}
-
 	chmod, useDefaultChmod, err := util.GetChmod(c.cmd.Chmod, replacementEnvs)
 	if err != nil {
 		return fmt.Errorf("getting permissions from chmod: %w", err)
 	}
 
-	// For each source, iterate through and copy it over
-	for _, src := range srcs {
-		fullPath := filepath.Join(c.fileContext.Root, src)
+	opts := copyOptions{
+		uid:             uid,
+		gid:             gid,
+		chmod:           chmod,
+		useDefaultChmod: useDefaultChmod,
+		cwd:             copyCwd(config.WorkingDir),
+		link:            c.cmd.Link,
+		parents:         c.cmd.Parents,
+		excludes:        c.cmd.ExcludePatterns,
+	}
 
-		fi, err := os.Lstat(fullPath)
+	if len(c.cmd.SourcePaths) > 0 {
+		files, err := copySources(c.cmd.SourcesAndDest, c.fileContext, replacementEnvs, opts)
 		if err != nil {
-			return fmt.Errorf("could not copy source: %w", err)
+			return err
 		}
-		if fi.IsDir() && !strings.HasSuffix(fullPath, string(os.PathSeparator)) {
-			fullPath += "/"
-		}
-		cwd := config.WorkingDir
-		if cwd == "" {
-			cwd = kConfig.RootDir
-		}
-
-		destPath, err := util.DestinationFilepath(fullPath, dest, cwd)
+		c.snapshotFiles = append(c.snapshotFiles, files...)
+	}
+	if len(c.cmd.SourceContents) > 0 {
+		files, err := copyHeredocs(c.cmd.SourcesAndDest, replacementEnvs, opts)
 		if err != nil {
-			return fmt.Errorf("find destination path: %w", err)
+			return err
 		}
-
-		// If the destination dir is a symlink we need to resolve the path and use
-		// that instead of the symlink path
-		destPath, err = resolveIfSymlink(destPath)
-		if err != nil {
-			return fmt.Errorf("resolving dest symlink: %w", err)
-		}
-
-		if fi.IsDir() {
-			copiedFiles, err := util.CopyDir(fullPath, destPath, c.fileContext, uid, gid, chmod, useDefaultChmod)
-			if err != nil {
-				return fmt.Errorf("copying dir: %w", err)
-			}
-			c.snapshotFiles = append(c.snapshotFiles, copiedFiles...)
-		} else if util.IsSymlink(fi) {
-			// If file is a symlink, we want to copy the target file to destPath
-			exclude, err := util.CopySymlink(fullPath, destPath, c.fileContext)
-			if err != nil {
-				return fmt.Errorf("copying symlink: %w", err)
-			}
-			if exclude {
-				continue
-			}
-			c.snapshotFiles = append(c.snapshotFiles, destPath)
-		} else {
-			// ... Else, we want to copy over a file
-			exclude, err := util.CopyFile(fullPath, destPath, c.fileContext, uid, gid, chmod, useDefaultChmod)
-			if err != nil {
-				return fmt.Errorf("copying file: %w", err)
-			}
-			if exclude {
-				continue
-			}
-			c.snapshotFiles = append(c.snapshotFiles, destPath)
-		}
+		c.snapshotFiles = append(c.snapshotFiles, files...)
 	}
 	return nil
 }
@@ -140,6 +102,14 @@ func (c *CopyCommand) String() string {
 
 func (c *CopyCommand) FilesUsedFromContext(config *v1.Config, buildArgs *dockerfile.BuildArgs) ([]string, error) {
 	return copyCmdFilesUsedFromContext(config, buildArgs, c.cmd, c.fileContext)
+}
+
+func (c *CopyCommand) ExtraCacheKeys(replacementEnvs []string) ([]string, error) {
+	return copyExtraCacheKeys(c.cmd.SourcesAndDest, replacementEnvs)
+}
+
+func (c *CopyCommand) IsLinked() bool {
+	return c.cmd.Link
 }
 
 func (c *CopyCommand) MetadataOnly() bool {
@@ -218,6 +188,14 @@ func (cr *CachingCopyCommand) FilesToSnapshot() []string {
 	return f
 }
 
+func (cr *CachingCopyCommand) ExtraCacheKeys(replacementEnvs []string) ([]string, error) {
+	return copyExtraCacheKeys(cr.cmd.SourcesAndDest, replacementEnvs)
+}
+
+func (cr *CachingCopyCommand) IsLinked() bool {
+	return cr.cmd.Link
+}
+
 func (cr *CachingCopyCommand) MetadataOnly() bool {
 	return false
 }
@@ -278,6 +256,10 @@ func copyCmdFilesUsedFromContext(
 ) ([]string, error) {
 	if cmd.From != "" {
 		fileContext = util.FileContext{Root: filepath.Join(kConfig.KanikoDir, cmd.From)}
+	}
+	if len(cmd.SourcePaths) == 0 {
+		// Only heredoc sources, which ExtraCacheKeys covers.
+		return []string{}, nil
 	}
 
 	replacementEnvs := buildArgs.ReplacementEnvs(config.Env)

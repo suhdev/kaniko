@@ -1,0 +1,60 @@
+name: Docker conformance
+
+# Builds every case in hack/conformance/testdata with docker buildx and with
+# kaniko and compares the images. The compatibility matrix is published in the
+# job summary and as an artifact; docs/compatibility.md describes the features.
+on:
+  schedule:
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+  pull_request:
+    branches: ['main']
+    paths:
+      - 'cmd/**'
+      - 'pkg/**'
+      - 'deploy/Dockerfile'
+      - 'hack/conformance/**'
+      - '.github/workflows/conformance.yaml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conformance-${{ github.head_ref || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+    # The docker-container builder can export images with --output type=docker,dest=...
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+    - name: Build the executor image
+      run: |
+        docker buildx build --load --target kaniko-executor \
+          --build-arg TARGETARCH=amd64 --build-arg TARGETOS=linux \
+          -f deploy/Dockerfile -t kaniko-executor:conformance .
+
+    - name: Run the conformance suite
+      run: hack/conformance/run.sh
+      env:
+        KANIKO_IMAGE: kaniko-executor:conformance
+        OUT_DIR: out/conformance
+
+    - name: Upload images, logs and the matrix
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: conformance
+        path: |
+          out/conformance/compatibility.md
+          out/conformance/*/*.log
+          out/conformance/*/diff.txt
+        retention-days: 14

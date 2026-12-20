@@ -108,3 +108,16 @@ func GetCommand(cmd instructions.Command, fileContext util.FileContext, useNewRu
 	}
 	return nil, fmt.Errorf("%s is not a supported command", cmd.Name())
 }
+
+// CacheKeyExtender is implemented by commands whose cache key needs more than
+// String(), such as the heredoc bodies of RUN and COPY, which the instruction
+// text does not contain.
+type CacheKeyExtender interface {
+	ExtraCacheKeys(replacementEnvs []string) ([]string, error)
+}
+
+// LinkedCommand is implemented by commands that may use COPY --link. A linked
+// layer does not depend on the layers below it, so its cache key does not either.
+type LinkedCommand interface {
+	IsLinked() bool
+}

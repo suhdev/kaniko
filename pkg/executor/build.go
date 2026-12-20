@@ -217,6 +217,13 @@ func (s *stageBuilder) populateCompositeKey(command commands.DockerCommand, file
 
 	// Add the next command to the cache key.
 	compositeKey.AddKey(command.String())
+	if ext, ok := command.(commands.CacheKeyExtender); ok {
+		extra, err := ext.ExtraCacheKeys(replacementEnvs)
+		if err != nil {
+			return compositeKey, err
+		}
+		compositeKey.AddKey(extra...)
+	}
 
 	for _, f := range files {
 		if err := compositeKey.AddPath(f, s.fileContext); err != nil {
@@ -224,6 +231,21 @@ func (s *stageBuilder) populateCompositeKey(command commands.DockerCommand, file
 		}
 	}
 	return compositeKey, nil
+}
+
+// cacheKey returns the key a command's layer is cached under. It is the hash of
+// the composite key of every command up to this one, except for COPY --link,
+// whose layer does not depend on the layers below it: its key only covers the
+// command itself, so it stays a cache hit when only the base image changes.
+func (s *stageBuilder) cacheKey(command commands.DockerCommand, files []string, compositeKey CompositeCache, args *dockerfile.BuildArgs, env []string) (string, error) {
+	if l, ok := command.(commands.LinkedCommand); ok && l.IsLinked() {
+		linkKey, err := s.populateCompositeKey(command, files, *NewCompositeCache("copy --link"), args, env)
+		if err != nil {
+			return "", err
+		}
+		return linkKey.Hash()
+	}
+	return compositeKey.Hash()
 }
 
 func (s *stageBuilder) optimize(compositeKey CompositeCache, cfg v1.Config) error {
@@ -260,18 +282,30 @@ func (s *stageBuilder) optimize(compositeKey CompositeCache, cfg v1.Config) erro
 		if err != nil {
 			return fmt.Errorf("failed to hash composite key: %w", err)
 		}
-
-		logrus.Debugf("Optimize: cache key for command %v %v", command.String(), ck)
 		s.finalCacheKey = ck
 
-		if command.ShouldCacheOutput() && !stopCache {
-			img, err := s.layerCache.RetrieveLayer(ck)
+		layerKey, err := s.cacheKey(command, files, compositeKey, s.args, cfg.Env)
+		if err != nil {
+			return fmt.Errorf("failed to hash cache key: %w", err)
+		}
+		logrus.Debugf("Optimize: cache key for command %v %v", command.String(), layerKey)
+
+		linked := false
+		if l, ok := command.(commands.LinkedCommand); ok {
+			linked = l.IsLinked()
+		}
+
+		// A linked layer does not depend on earlier misses, so it is looked up anyway.
+		if command.ShouldCacheOutput() && (!stopCache || linked) {
+			img, err := s.layerCache.RetrieveLayer(layerKey)
 
 			if err != nil {
 				logrus.Debugf("Failed to retrieve layer: %s", err)
 				logrus.Infof("No cached layer found for cmd %s", command.String())
 				logrus.Debugf("Key missing was: %s", compositeKey.Key())
-				stopCache = true
+				if !linked {
+					stopCache = true
+				}
 				continue
 			}
 
@@ -360,10 +394,16 @@ func (s *stageBuilder) build() error {
 			return fmt.Errorf("failed to get files used from context: %w", err)
 		}
 
+		var layerKey string
 		if s.opts.Cache {
 			*compositeKey, err = s.populateCompositeKey(command, files, *compositeKey, s.args, s.cf.Config.Env)
 			if err != nil && s.opts.Cache {
 				return err
+			}
+			// Computed now: executing the command can change the config and args.
+			layerKey, err = s.cacheKey(command, files, *compositeKey, s.args, s.cf.Config.Env)
+			if err != nil {
+				return fmt.Errorf("failed to hash cache key: %w", err)
 			}
 		}
 
@@ -410,10 +450,7 @@ func (s *stageBuilder) build() error {
 
 			if s.opts.Cache {
 				logrus.Debugf("Build: composite key for command %v %v", command.String(), compositeKey)
-				ck, err := compositeKey.Hash()
-				if err != nil {
-					return fmt.Errorf("failed to hash composite key: %w", err)
-				}
+				ck := layerKey
 
 				logrus.Debugf("Build: cache key for command %v %v", command.String(), ck)
 
@@ -692,6 +729,7 @@ func CalculateDependencies(stages []config.KanikoStage, opts *config.KanikoOptio
 
 // DoBuild executes building the Dockerfile
 func DoBuild(opts *config.KanikoOptions) (v1.Image, error) {
+	commands.AllowUnsupportedFeatures = opts.AllowUnsupportedFeatures
 	t := timing.Start("Total Build Time")
 	digestToCacheKey := make(map[string]string)
 	stageIdxToDigest := make(map[string]string)
@@ -998,6 +1036,10 @@ func resolveOnBuild(stage *config.KanikoStage, config *v1.Config, stageNameToIdx
 	cmds, err := dockerfile.GetOnBuildInstructions(config, stageNameToIdx)
 	if err != nil {
 		return err
+	}
+	found := dockerfile.FindUnsupportedInCommands(cmds)
+	if err := dockerfile.ReportUnsupportedFeatures(found, commands.AllowUnsupportedFeatures); err != nil {
+		return fmt.Errorf("checking ONBUILD triggers of the base image: %w", err)
 	}
 
 	// Append to the beginning of the commands in the stage

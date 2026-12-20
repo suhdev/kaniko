@@ -91,6 +91,7 @@ _If you are interested in contributing to kaniko, see
       - [Pushing to Azure Container Registry](#pushing-to-azure-container-registry)
       - [Pushing to JFrog Container Registry or to JFrog Artifactory](#pushing-to-jfrog-container-registry-or-to-jfrog-artifactory)
     - [Additional Flags](#additional-flags)
+      - [Flag `--allow-unsupported-features`](#flag---allow-unsupported-features)
       - [Flag `--build-arg`](#flag---build-arg)
       - [Flag `--cache`](#flag---cache)
       - [Flag `--cache-dir`](#flag---cache-dir)
@@ -182,6 +183,9 @@ image (if there are any) and update image metadata.
   - In particular, it cannot use chroot or bind-mount because its container must
     not require privilege, so it unpacks directly into its own container root
     and may overwrite anything already there.
+- kaniko implements the Dockerfile features listed in
+  [Dockerfile compatibility](docs/compatibility.md), and fails the build on
+  the rest unless `--allow-unsupported-features` is set.
 - kaniko does not support the v1 Registry API
   ([Registry v1 API Deprecation](https://www.docker.com/blog/registry-v1-api-deprecation/))
 
@@ -1157,6 +1161,15 @@ and
 [declarative pipeline](https://www.jfrog.com/confluence/display/JFROG/Declarative+Pipeline+Syntax#DeclarativePipelineSyntax-UsingKaniko).
 
 ### Additional Flags
+
+#### Flag `--allow-unsupported-features`
+
+kaniko fails a build whose Dockerfile uses a feature it does not implement,
+such as `RUN --mount=type=secret`, and names each one with its line number,
+because ignoring them would build a different image than `docker buildx`. Set
+this flag to log them as warnings and build anyway. Features that only change
+how efficiently the image is built, such as `RUN --mount=type=cache`, are
+always just warnings. See [Dockerfile compatibility](docs/compatibility.md).
 
 #### Flag `--build-arg`
 

@@ -88,3 +88,7 @@ func (r *RunMarkerCommand) ShouldCacheOutput() bool {
 func (r *RunMarkerCommand) ShouldDetectDeletedFiles() bool {
 	return true
 }
+
+func (r *RunMarkerCommand) ExtraCacheKeys([]string) ([]string, error) {
+	return heredocCacheKeys(r.cmd), nil
+}

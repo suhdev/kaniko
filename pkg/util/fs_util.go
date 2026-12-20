@@ -36,6 +36,7 @@ import (
 	"github.com/moby/go-archive"
 	"github.com/moby/patternmatcher"
 	"github.com/moby/patternmatcher/ignorefile"
+	"github.com/opencontainers/go-digest"
 	otiai10Cpy "github.com/otiai10/copy"
 	"github.com/sirupsen/logrus"
 	"github.com/suhdev/kaniko/pkg/config"
@@ -624,6 +625,22 @@ func AddVolumePathToIgnoreList(path string) {
 //     - destination will have permissions of 0600 by default if not specified with chmod
 //     - If remote file has HTTP Last-Modified header, we set the mtime of the file to that timestamp
 func DownloadFileToDest(rawurl, dest string, uid, gid int64, chmod fs.FileMode) error {
+	return DownloadFileToDestWithChecksum(rawurl, dest, uid, gid, chmod, "")
+}
+
+// DownloadFileToDestWithChecksum is DownloadFileToDest that also verifies the
+// downloaded content against checksum (for example "sha256:<hex>"), as
+// ADD --checksum does. An empty checksum skips the verification.
+func DownloadFileToDestWithChecksum(rawurl, dest string, uid, gid int64, chmod fs.FileMode, checksum string) error {
+	var verifier digest.Verifier
+	if checksum != "" {
+		d, err := digest.Parse(checksum)
+		if err != nil {
+			return fmt.Errorf("invalid checksum %q: %w", checksum, err)
+		}
+		verifier = d.Verifier()
+	}
+
 	resp, err := http.Get(rawurl) //nolint:noctx
 	if err != nil {
 		return err
@@ -634,8 +651,16 @@ func DownloadFileToDest(rawurl, dest string, uid, gid int64, chmod fs.FileMode) 
 		return fmt.Errorf("invalid response status %d", resp.StatusCode)
 	}
 
-	if err := CreateFile(dest, resp.Body, chmod, uint32(uid), uint32(gid)); err != nil {
+	var body io.Reader = resp.Body
+	if verifier != nil {
+		body = io.TeeReader(resp.Body, verifier)
+	}
+	if err := CreateFile(dest, body, chmod, uint32(uid), uint32(gid)); err != nil {
 		return err
+	}
+	if verifier != nil && !verifier.Verified() {
+		_ = os.Remove(dest)
+		return fmt.Errorf("checksum mismatch for %s: content does not match %s", rawurl, checksum)
 	}
 	mTime := time.Time{}
 	lastMod := resp.Header.Get("Last-Modified")

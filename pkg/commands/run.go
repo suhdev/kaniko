@@ -62,8 +62,16 @@ func runCommandInExec(config *v1.Config, buildArgs *dockerfile.BuildArgs, cmdRun
 			shell = append(shell, "/bin/sh", "-c")
 		}
 
-		newCommand = append(shell, strings.Join(cmdRun.CmdLine, " "))
+		script, cleanup, err := shellScript(cmdRun)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		newCommand = append(shell, script)
 	} else {
+		if len(cmdRun.Files) > 0 {
+			return fmt.Errorf("heredocs are only supported in the shell form of RUN: %s", cmdRun.String())
+		}
 		newCommand = cmdRun.CmdLine
 		// Find and set absolute path of executable by setting PATH temporary
 		replacementEnvs := buildArgs.ReplacementEnvs(config.Env)
@@ -116,8 +124,8 @@ func runCommandInExec(config *v1.Config, buildArgs *dockerfile.BuildArgs, cmdRun
 	cmd.Env = env
 
 	logrus.Infof("Running: %s", cmd.Args)
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("starting command: %w", err)
+	if err := startCommand(cmd, runNetworkMode(cmdRun)); err != nil {
+		return err
 	}
 
 	pgid, err := syscall.Getpgid(cmd.Process.Pid)
@@ -264,4 +272,12 @@ func setWorkDirIfExists(workdir string) string {
 		return workdir
 	}
 	return ""
+}
+
+func (r *RunCommand) ExtraCacheKeys([]string) ([]string, error) {
+	return heredocCacheKeys(r.cmd), nil
+}
+
+func (cr *CachingRunCommand) ExtraCacheKeys([]string) ([]string, error) {
+	return heredocCacheKeys(cr.cmd), nil
 }

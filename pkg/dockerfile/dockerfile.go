@@ -60,6 +60,10 @@ func ParseStages(opts *config.KanikoOptions) ([]instructions.Stage, []instructio
 		return nil, nil, fmt.Errorf("parsing dockerfile: %w", err)
 	}
 
+	if err := ReportUnsupportedFeatures(FindUnsupportedFeatures(d, stages), opts.AllowUnsupportedFeatures); err != nil {
+		return nil, nil, fmt.Errorf("checking dockerfile: %w", err)
+	}
+
 	metaArgs, err = expandNestedArgs(metaArgs, opts.BuildArgs)
 	if err != nil {
 		return nil, nil, fmt.Errorf("expanding meta ARGs: %w", err)
