@@ -3,6 +3,9 @@ name: Docker conformance
 # Builds every case in hack/conformance/testdata with docker buildx and with
 # kaniko and compares the images. The compatibility matrix is published in the
 # job summary and as an artifact; docs/compatibility.md describes the features.
+# The any-image job runs the same cases with the executor copied into an Ubuntu
+# image and --root-dir, and fails when a build changes that image
+# (docs/root-dir.md).
 on:
   schedule:
     - cron: '30 3 * * *'
@@ -14,6 +17,7 @@ on:
       - 'pkg/**'
       - 'deploy/Dockerfile'
       - 'hack/conformance/**'
+      - 'hack/any-image/**'
       - '.github/workflows/conformance.yaml'
 
 permissions:
@@ -57,4 +61,45 @@ jobs:
           out/conformance/compatibility.md
           out/conformance/*/*.log
           out/conformance/*/diff.txt
+        retention-days: 14
+
+  conformance-any-image:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+    - name: Build the executor image
+      run: |
+        docker buildx build --load --target kaniko-executor \
+          --build-arg TARGETARCH=amd64 --build-arg TARGETOS=linux \
+          -f deploy/Dockerfile -t kaniko-executor:conformance .
+
+    # The default docker builder can read the executor image that was just loaded.
+    - name: Build an Ubuntu image with the executor copied in
+      run: |
+        docker buildx build --builder default --load \
+          --build-context kaniko=docker-image://kaniko-executor:conformance \
+          -t kaniko-any-image:conformance hack/any-image
+
+    - name: Run the conformance suite with --root-dir
+      run: hack/conformance/run.sh
+      env:
+        KANIKO_IMAGE: kaniko-any-image:conformance
+        OUT_DIR: out/conformance-any-image
+
+    - name: Upload images, logs and the matrix
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: conformance-any-image
+        path: |
+          out/conformance-any-image/compatibility.md
+          out/conformance-any-image/*/*.log
+          out/conformance-any-image/*/diff.txt
         retention-days: 14

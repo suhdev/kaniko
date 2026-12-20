@@ -51,9 +51,13 @@ func (v *VolumeCommand) ExecuteCommand(config *v1.Config, buildArgs *dockerfile.
 		util.AddVolumePathToIgnoreList(volume)
 
 		// Only create and snapshot the dir if it didn't exist already
-		if _, err := os.Stat(volume); os.IsNotExist(err) {
+		hostDir, err := util.ImagePath(volume)
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(hostDir); os.IsNotExist(err) {
 			logrus.Infof("Creating directory %s", volume)
-			if err := os.MkdirAll(volume, 0755); err != nil {
+			if err := os.MkdirAll(hostDir, 0755); err != nil {
 				return fmt.Errorf("could not create directory for volume %s: %w", volume, err)
 			}
 		}

@@ -59,15 +59,24 @@ type IgnoreListEntry struct {
 	PrefixMatchOnly bool
 }
 
+// defaultIgnoreList holds paths of the image being built that are never part
+// of a layer. With --root-dir they are taken inside the root directory.
+// The kaniko directory is always ignored as well.
 var defaultIgnoreList = []IgnoreListEntry{
-	{
-		Path:            filepath.Clean(config.KanikoDir),
-		PrefixMatchOnly: false,
-	},
 	{
 		// similarly, we ignore /etc/mtab, since there is no way to know if the file was mounted or came
 		// from the base image
 		Path:            "/etc/mtab",
+		PrefixMatchOnly: false,
+	},
+	{
+		// Docker and Podman create these in every container; they are not
+		// part of any image.
+		Path:            "/.dockerenv",
+		PrefixMatchOnly: false,
+	},
+	{
+		Path:            "/.containerenv",
 		PrefixMatchOnly: false,
 	},
 	{
@@ -78,13 +87,22 @@ var defaultIgnoreList = []IgnoreListEntry{
 	},
 }
 
-var ignorelist = append([]IgnoreListEntry{}, defaultIgnoreList...)
+// hostIgnoreList holds paths on disk outside of the image that kaniko uses,
+// such as the caches of RUN --mount=type=cache.
+var hostIgnoreList []IgnoreListEntry
+
+var ignorelist = append([]IgnoreListEntry{{Path: filepath.Clean(config.KanikoDir)}}, defaultIgnoreList...)
 
 var volumes = []string{}
 
 // skipKanikoDir opts to skip the '/kaniko' dir for otiai10.copy which should be ignored in root
+// It also skips ignored paths, such as /proc, /dev and volumes, which are not
+// part of the image: copying /proc of a running container fails.
 var skipKanikoDir = otiai10Cpy.Options{
 	Skip: func(info os.FileInfo, src, dest string) (bool, error) {
+		if CheckIgnoreList(src) {
+			return true, nil
+		}
 		return strings.HasSuffix(src, "/kaniko"), nil
 	},
 }
@@ -116,6 +134,15 @@ func AddToIgnoreList(entry IgnoreListEntry) {
 
 func AddToDefaultIgnoreList(entry IgnoreListEntry) {
 	defaultIgnoreList = append(defaultIgnoreList, IgnoreListEntry{
+		Path:            filepath.Clean(entry.Path),
+		PrefixMatchOnly: entry.PrefixMatchOnly,
+	})
+}
+
+// AddToHostIgnoreList ignores a path on disk that kaniko uses itself, which
+// is not a path of the image being built even with --root-dir.
+func AddToHostIgnoreList(entry IgnoreListEntry) {
+	hostIgnoreList = append(hostIgnoreList, IgnoreListEntry{
 		Path:            filepath.Clean(entry.Path),
 		PrefixMatchOnly: entry.PrefixMatchOnly,
 	})
@@ -631,7 +658,15 @@ func DetectFilesystemIgnoreList(path string) error {
 			}
 			continue
 		}
-		if lineArr[4] != config.RootDir {
+		mountPoint := unescapeMountPath(lineArr[4])
+		if config.InRootDir() {
+			// Only mounts inside the root directory are part of the
+			// image's filesystem.
+			root := filepath.Clean(config.RootDir)
+			if mountPoint != root && HasFilepathPrefix(mountPoint, root, false) {
+				AddToIgnoreList(IgnoreListEntry{Path: mountPoint})
+			}
+		} else if lineArr[4] != config.RootDir {
 			logrus.Tracef("Adding ignore list entry %s from line: %s", lineArr[4], line)
 			AddToIgnoreList(IgnoreListEntry{
 				Path:            lineArr[4],
@@ -675,7 +710,7 @@ func ParentDirectories(path string) []string {
 	dir := filepath.Clean(path)
 	var paths []string
 	for {
-		if dir == filepath.Clean(config.RootDir) || dir == "" || dir == "." {
+		if dir == filepath.Clean(config.RootDir) || dir == "/" || dir == "" || dir == "." {
 			break
 		}
 		dir, _ = filepath.Split(dir)
@@ -732,8 +767,26 @@ func resetFileOwnershipIfNotMatching(path string, newUID, newGID uint32) error {
 	return nil
 }
 
+// resolveInRootDir returns path with its symbolic links resolved inside the
+// root directory, when kaniko builds with --root-dir and path is in it, so
+// that a link in the image never makes kaniko write outside of the root
+// directory. With last unset, the last element of path is not resolved.
+func resolveInRootDir(path string, last bool) (string, error) {
+	if !config.InRootDir() || !HasFilepathPrefix(path, config.RootDir, false) {
+		return path, nil
+	}
+	if last {
+		return ImagePath(ContainerPath(path))
+	}
+	return ImageParentPath(ContainerPath(path))
+}
+
 // CreateFile creates a file at path and copies over contents from the reader
 func CreateFile(path string, reader io.Reader, perm os.FileMode, uid uint32, gid uint32) error {
+	path, err := resolveInRootDir(path, true)
+	if err != nil {
+		return err
+	}
 	// Create directory path if it doesn't exist
 	if err := createParentDirectory(path, int(uid), int(gid)); err != nil {
 		return fmt.Errorf("creating parent dir: %w", err)
@@ -762,11 +815,15 @@ func CreateFile(path string, reader io.Reader, perm os.FileMode, uid uint32, gid
 // AddVolumePath adds the given path to the volume ignorelist.
 func AddVolumePathToIgnoreList(path string) {
 	logrus.Infof("Adding volume %s to ignorelist", path)
+	hostPath := path
+	if config.InRootDir() {
+		hostPath = filepath.Join(config.RootDir, path)
+	}
 	AddToIgnoreList(IgnoreListEntry{
-		Path:            path,
+		Path:            hostPath,
 		PrefixMatchOnly: true,
 	})
-	volumes = append(volumes, path)
+	volumes = append(volumes, hostPath)
 }
 
 // DownloadFileToDest downloads the file at rawurl to the given dest for the ADD command
@@ -890,6 +947,10 @@ func CopySymlink(src, dest string, context FileContext) (bool, error) {
 	if context.ExcludesFile(src) {
 		logrus.Debugf("%s found in .dockerignore, ignoring", src)
 		return true, nil
+	}
+	dest, err := resolveInRootDir(dest, false)
+	if err != nil {
+		return false, err
 	}
 	if FilepathExists(dest) {
 		if err := os.RemoveAll(dest); err != nil {
@@ -1016,6 +1077,10 @@ func Volumes() []string {
 }
 
 func MkdirAllWithPermissions(path string, mode os.FileMode, uid, gid int64) error {
+	path, err := resolveInRootDir(path, true)
+	if err != nil {
+		return err
+	}
 	// Check if a file already exists on the path, if yes then delete it
 	info, err := os.Stat(path)
 	if err == nil && !info.IsDir() {
@@ -1109,7 +1174,7 @@ func EvalSymLink(path string) (string, error) {
 	if err := getSymlink(path); err != nil {
 		return "", err
 	}
-	return filepath.EvalSymlinks(path)
+	return EvalSymlinks(path)
 }
 
 func getSymlink(path string) error {
@@ -1253,7 +1318,17 @@ func createParentDirectory(path string, uid int, gid int) error {
 // - mounted paths via DetectFilesystemIgnoreList()
 func InitIgnoreList() error {
 	logrus.Trace("Initializing ignore list")
-	ignorelist = append([]IgnoreListEntry{}, defaultIgnoreList...)
+	ignorelist = []IgnoreListEntry{{Path: filepath.Clean(config.KanikoDir)}}
+	ignorelist = append(ignorelist, hostIgnoreList...)
+	for _, e := range defaultIgnoreList {
+		if config.InRootDir() {
+			e.Path = filepath.Join(config.RootDir, e.Path)
+		}
+		ignorelist = append(ignorelist, e)
+	}
+	if config.InRootDir() {
+		ignorelist = append(ignorelist, rootDirIgnoreList()...)
+	}
 
 	if err := DetectFilesystemIgnoreList(config.MountInfoPath); err != nil {
 		return fmt.Errorf("checking filesystem mount paths for ignore list: %w", err)

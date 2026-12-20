@@ -49,9 +49,10 @@ Dockerfile completely in userspace. This enables building container images in
 environments that can't easily or securely run a Docker daemon, such as a
 standard Kubernetes cluster.
 
-kaniko is meant to be run as an image: `ghcr.io/suhdev/kaniko/executor`. We do
-**not** recommend running the kaniko executor binary in another image, as it
-might not work as you expect - see [Known Issues](#known-issues).
+kaniko is meant to be run as an image: `ghcr.io/suhdev/kaniko/executor`. To run
+the executor binary in another image, such as a CI agent image, use
+`--root-dir`, so that kaniko builds in a directory of its own instead of over
+that image: see [Running kaniko in any image](docs/root-dir.md).
 
 _If you are interested in contributing to kaniko, see
 [DEVELOPMENT.md](DEVELOPMENT.md) and [CONTRIBUTING.md](CONTRIBUTING.md)._
@@ -175,13 +176,13 @@ image (if there are any) and update image metadata.
 ## Known Issues
 
 - kaniko does not support building Windows containers.
-- Running kaniko in any Docker image other than the official kaniko image is not
-  supported due to implementation details.
-  - This includes copying the kaniko executables from the official image into
-    another image (e.g. a Jenkins CI agent).
-  - In particular, it cannot use chroot or bind-mount because its container must
-    not require privilege, so it unpacks directly into its own container root
-    and may overwrite anything already there.
+- By default kaniko unpacks the image directly into its own container root, so
+  it only works in the official kaniko image. To copy the executor into another
+  image (e.g. a Jenkins CI agent), build with `--root-dir`, which unpacks the
+  image into a directory and runs `RUN` commands chrooted into it: see
+  [Running kaniko in any image](docs/root-dir.md).
+- kaniko is not a sandbox: `RUN` commands run as root in kaniko's container.
+  See [Security](#security).
 - kaniko implements the Dockerfile features listed in
   [Dockerfile compatibility](docs/compatibility.md), and fails the build on
   the rest unless `--allow-unsupported-features` is set.
@@ -1235,7 +1236,10 @@ Older layers in `--cache-repo` and base images in `--cache-dir` are ignored.
 
 #### Flag `--cleanup`
 
-Set this flag to clean the filesystem at the end of the build.
+Set this flag to clean the filesystem at the end of the build, also when the
+build fails. Without it, the next build in the same container deletes the
+filesystem the previous one left behind before it starts, so that a build
+always gives the same result as in a fresh container.
 
 #### Flag `--compressed-caching`
 
@@ -1301,6 +1305,13 @@ Specify a file to save the image name w/ digest of the built image to.
 
 Specify a file to save the image name w/ image tag and digest of the built image
 to.
+
+#### Flag `--kaniko-dir`
+
+The directory kaniko keeps its own files and build state in (default
+`/kaniko`, or the `KANIKO_DIR` environment variable). It is created when it
+does not exist. When it is not `/kaniko`, the contents of `/kaniko` are moved
+there first.
 
 #### Flag `--insecure`
 
@@ -1472,6 +1483,14 @@ is ignored.
 Set this flag to strip timestamps out of the built image and make it
 reproducible.
 
+#### Flag `--root-dir`
+
+Build the image in this directory instead of in kaniko's own root (`/`). The
+base image is unpacked there and `RUN` commands run chrooted into it, so the
+executor can run in any image, such as a CI agent image, without overwriting
+it, and the build cannot reach kaniko's own files. The directory must be empty
+or missing. See [Running kaniko in any image](docs/root-dir.md).
+
 #### Flag `--single-snapshot`
 
 This flag takes a single snapshot of the filesystem at the end of the build, so
@@ -1611,7 +1630,10 @@ docker run -it --entrypoint=/busybox/sh ghcr.io/suhdev/kaniko/executor:debug
 ## Security
 
 kaniko by itself **does not** make it safe to run untrusted builds inside your
-cluster, or anywhere else.
+cluster, or anywhere else. [docs/security.md](docs/security.md) describes what
+kaniko does and does not isolate, recommended pod security settings (user
+namespaces, capabilities, gVisor and Kata Containers) and secret handling;
+[docs/rootless.md](docs/rootless.md) covers running without root.
 
 kaniko relies on the security features of your container runtime to provide
 build security.

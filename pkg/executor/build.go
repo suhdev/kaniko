@@ -44,6 +44,7 @@ import (
 	"github.com/suhdev/kaniko/pkg/dockerfile"
 	image_util "github.com/suhdev/kaniko/pkg/image"
 	"github.com/suhdev/kaniko/pkg/image/remote"
+	"github.com/suhdev/kaniko/pkg/rootdir"
 	"github.com/suhdev/kaniko/pkg/runmount"
 	"github.com/suhdev/kaniko/pkg/snapshot"
 	"github.com/suhdev/kaniko/pkg/timing"
@@ -433,6 +434,12 @@ func (s *stageBuilder) build() error {
 		if err := util.Retry(retryFunc, s.opts.ImageFSExtractRetry, 1000); err != nil {
 			return fmt.Errorf("failed to get filesystem from image: %w", err)
 		}
+		if config.InRootDir() {
+			// Done before the first snapshot, so that it is not part of a layer.
+			if err := rootdir.Prepare(config.RootDir); err != nil {
+				return fmt.Errorf("preparing root directory: %w", err)
+			}
+		}
 
 		timing.DefaultRun.Stop(t)
 	} else {
@@ -495,6 +502,9 @@ func (s *stageBuilder) build() error {
 
 		if err := command.ExecuteCommand(&s.cf.Config, s.args); err != nil {
 			return fmt.Errorf("failed to execute command: %w", err)
+		}
+		if err := kanikoFiles.Verify(); err != nil {
+			return fmt.Errorf("after %s: %w", command.String(), err)
 		}
 		files = command.FilesToSnapshot()
 		if isCacheCommand && initSnapshotTaken {
@@ -832,8 +842,20 @@ func CalculateDependencies(stages []config.KanikoStage, opts *config.KanikoOptio
 }
 
 // DoBuild executes building the Dockerfile
-func DoBuild(opts *config.KanikoOptions) (v1.Image, error) {
+func DoBuild(opts *config.KanikoOptions) (_ v1.Image, err error) {
 	commands.AllowUnsupportedFeatures = opts.AllowUnsupportedFeatures
+	if err := prepareFilesystem(); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if cerr := cleanupFilesystem(opts, err); cerr != nil {
+			if err == nil {
+				err = cerr
+			} else {
+				logrus.Warnf("Cleaning up after the failed build: %v", cerr)
+			}
+		}
+	}()
 	t := timing.Start("Total Build Time")
 	digestToCacheKey := make(map[string]string)
 	stageIdxToDigest := make(map[string]string)
@@ -870,7 +892,7 @@ func DoBuild(opts *config.KanikoOptions) (v1.Image, error) {
 	mountConfig.Stages = stageNameToIdx
 	commands.RunMountConfig = mountConfig
 	// The caches of RUN --mount=type=cache are kept out of every snapshot.
-	util.AddToDefaultIgnoreList(util.IgnoreListEntry{Path: runmount.IgnoreRoot(mountConfig.CacheDir), PrefixMatchOnly: false})
+	util.AddToHostIgnoreList(util.IgnoreListEntry{Path: runmount.IgnoreRoot(mountConfig.CacheDir), PrefixMatchOnly: false})
 	defer func() {
 		if err := runmount.PruneCache(mountConfig.CacheDir, mountConfig.CacheMaxSize); err != nil {
 			logrus.Warnf("Pruning RUN --mount caches: %v", err)
@@ -952,11 +974,6 @@ func DoBuild(opts *config.KanikoOptions) (v1.Image, error) {
 					return nil, err
 				}
 			}
-			if opts.Cleanup {
-				if err = util.DeleteFilesystem(); err != nil {
-					return nil, err
-				}
-			}
 			timing.DefaultRun.Stop(t)
 			return sourceImage, nil
 		}
@@ -970,7 +987,12 @@ func DoBuild(opts *config.KanikoOptions) (v1.Image, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := os.MkdirAll(dstDir, 0644); err != nil {
+		// Files saved by an earlier build in the same container must not
+		// end up in this one.
+		if err := os.RemoveAll(dstDir); err != nil {
+			return nil, fmt.Errorf("removing old files of stage %d: %w", index, err)
+		}
+		if err := os.MkdirAll(dstDir, 0o755); err != nil {
 			return nil, fmt.Errorf("to create workspace for stage %s: %w", stageIdxToDigest[strconv.Itoa(index)], err)
 		}
 		for _, p := range filesToSave {

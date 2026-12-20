@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -30,6 +31,7 @@ import (
 	kConfig "github.com/suhdev/kaniko/pkg/config"
 	"github.com/suhdev/kaniko/pkg/constants"
 	"github.com/suhdev/kaniko/pkg/dockerfile"
+	"github.com/suhdev/kaniko/pkg/rootdir"
 	"github.com/suhdev/kaniko/pkg/util"
 )
 
@@ -94,6 +96,12 @@ func runCommandInExec(config *v1.Config, buildArgs *dockerfile.BuildArgs, cmdRun
 			if entry[0] != "PATH" {
 				continue
 			}
+			if kConfig.InRootDir() {
+				if path, err := lookPathInRoot(newCommand[0], entry[1]); err == nil {
+					newCommand[0] = path
+				}
+				continue
+			}
 			oldPath := os.Getenv("PATH")
 			defer os.Setenv("PATH", oldPath)
 			os.Setenv("PATH", entry[1])
@@ -114,6 +122,20 @@ func runCommandInExec(config *v1.Config, buildArgs *dockerfile.BuildArgs, cmdRun
 	cmd.Stderr = os.Stderr
 	replacementEnvs := buildArgs.ReplacementEnvs(config.Env)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if kConfig.InRootDir() {
+		// The command runs in the image being built, which is in the root
+		// directory, not in kaniko's own root.
+		cmd.SysProcAttr.Chroot = kConfig.RootDir
+		leave, enterErr := rootdir.Enter(kConfig.RootDir)
+		if enterErr != nil {
+			return enterErr
+		}
+		defer func() {
+			if lerr := leave(); lerr != nil && err == nil {
+				err = lerr
+			}
+		}()
+	}
 
 	u := config.User
 	userAndGroup := strings.Split(u, ":")
@@ -290,10 +312,48 @@ func (cr *CachingRunCommand) MetadataOnly() bool {
 
 // todo: this should create the workdir if it doesn't exist, atleast this is what docker does
 func setWorkDirIfExists(workdir string) string {
-	if _, err := os.Lstat(workdir); err == nil {
+	if workdir == "" {
+		return ""
+	}
+	hostDir, err := util.ImagePath(workdir)
+	if err != nil {
+		return ""
+	}
+	if _, err := os.Lstat(hostDir); err == nil {
 		return workdir
 	}
+	if kConfig.InRootDir() {
+		// The chroot starts in /, which is what Docker uses as well
+		// when the working directory is missing.
+		return "/"
+	}
 	return ""
+}
+
+// lookPathInRoot finds the executable name in the directories of path, as
+// exec.LookPath does, but in the image in the root directory. It returns the
+// path the command has inside the image.
+func lookPathInRoot(name, path string) (string, error) {
+	if strings.Contains(name, "/") {
+		return name, nil
+	}
+	for _, dir := range filepath.SplitList(path) {
+		if dir == "" {
+			dir = "."
+		}
+		p := filepath.Join(dir, name)
+		if !filepath.IsAbs(p) {
+			continue
+		}
+		hostPath, err := util.ImagePath(p)
+		if err != nil {
+			continue
+		}
+		if fi, err := os.Stat(hostPath); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+			return p, nil
+		}
+	}
+	return "", exec.ErrNotFound
 }
 
 func (r *RunCommand) ExtraCacheKeys(envs []string) ([]string, error) {

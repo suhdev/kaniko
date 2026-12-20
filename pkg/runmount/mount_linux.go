@@ -34,6 +34,11 @@ var (
 	canMount  = sync.OnceValue(probeMount)
 )
 
+// CanMount reports whether kaniko may create mounts, which needs CAP_SYS_ADMIN.
+func CanMount() bool {
+	return canMount()
+}
+
 // probeMount reports whether kaniko may create mounts, which needs
 // CAP_SYS_ADMIN. The default unprivileged kaniko pod does not have it, and
 // RUN --mount then copies and moves files into place instead.

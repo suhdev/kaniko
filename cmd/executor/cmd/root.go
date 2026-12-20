@@ -135,6 +135,13 @@ var RootCmd = &cobra.Command{
 			if err := checkKanikoDir(dir); err != nil {
 				return err
 			}
+			config.SetKanikoDir(dir)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return fmt.Errorf("creating the kaniko directory: %w", err)
+			}
+			if err := setRootDir(opts.RootDir); err != nil {
+				return err
+			}
 
 			resolveEnvironmentBuildArgs(opts.BuildArgs, os.Getenv)
 
@@ -178,7 +185,7 @@ var RootCmd = &cobra.Command{
 		return nil
 	},
 	Run: func(cmd *cobra.Command, args []string) {
-		if !checkContained() {
+		if !checkContained() && !config.InRootDir() {
 			if !force {
 				exit(errors.New("kaniko should only be run inside of a container, run with the --force flag if you are sure you want to continue"))
 			}
@@ -194,6 +201,9 @@ var RootCmd = &cobra.Command{
 		}
 		if err := os.Chdir("/"); err != nil {
 			exit(fmt.Errorf("error changing to root dir: %w", err))
+		}
+		if err := executor.PrepareContainerFilesystem(opts); err != nil {
+			exit(fmt.Errorf("error preparing the filesystem: %w", err))
 		}
 		image, err := executor.DoBuild(opts)
 		if err != nil {
@@ -253,6 +263,7 @@ func addKanikoOptionsFlags() {
 	RootCmd.PersistentFlags().IntVar(&opts.ImageFSExtractRetry, "image-fs-extract-retry", 0, "Number of retries for image FS extraction")
 	RootCmd.PersistentFlags().IntVar(&opts.ImageDownloadRetry, "image-download-retry", 0, "Number of retries for downloading the remote image")
 	RootCmd.PersistentFlags().StringVarP(&opts.KanikoDir, "kaniko-dir", "", constants.DefaultKanikoPath, "Path to the kaniko directory, this takes precedence over the KANIKO_DIR environment variable.")
+	RootCmd.PersistentFlags().StringVarP(&opts.RootDir, "root-dir", "", constants.RootDir, "Directory to build the image in. RUN commands run chrooted into it, so kaniko can run in any image (such as a CI agent image) without overwriting it. It must be empty or missing, and is emptied after the build. Defaults to / (kaniko's own root), which only works in the kaniko image.")
 	RootCmd.PersistentFlags().StringVarP(&opts.TarPath, "tar-path", "", "", "Path to save the image in as a tarball instead of pushing")
 	RootCmd.PersistentFlags().BoolVarP(&opts.SingleSnapshot, "single-snapshot", "", false, "Take a single snapshot at the end of the build.")
 	RootCmd.PersistentFlags().BoolVarP(&opts.Reproducible, "reproducible", "", false, "Strip timestamps out of the image to make it reproducible")
@@ -315,10 +326,25 @@ func addHiddenFlags(cmd *cobra.Command) {
 	}
 }
 
+// setRootDir validates --root-dir and makes kaniko build in it.
+func setRootDir(dir string) error {
+	if dir == "" {
+		dir = constants.RootDir
+	}
+	if err := util.CheckRootDir(dir); err != nil {
+		return err
+	}
+	config.RootDir = filepath.Clean(dir)
+	if config.InRootDir() {
+		logrus.Infof("Building in the root directory %s", config.RootDir)
+	}
+	return nil
+}
+
 // checkKanikoDir will check whether the executor is operating in the default '/kaniko' directory,
 // conducting the relevant operations if it is not
 func checkKanikoDir(dir string) error {
-	if dir != constants.DefaultKanikoPath {
+	if dir != constants.DefaultKanikoPath && util.FilepathExists(constants.DefaultKanikoPath) {
 
 		// The destination directory may be across a different partition, so we cannot simply rename/move the directory in this case.
 		if _, err := util.CopyDir(constants.DefaultKanikoPath, dir, util.FileContext{}, util.DoNotChangeUID, util.DoNotChangeGID, fs.FileMode(0o600), true); err != nil {

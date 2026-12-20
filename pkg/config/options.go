@@ -67,30 +67,33 @@ type KanikoOptions struct {
 	TarPath                  string
 	TarPathDeprecated        string
 	KanikoDir                string
-	Target                   string
-	CacheRepo                string
-	DigestFile               string
-	ImageNameDigestFile      string
-	ImageNameTagDigestFile   string
-	OCILayoutPath            string
-	Compression              Compression
-	CompressionLevel         int
-	ImageFSExtractRetry      int
-	SingleSnapshot           bool
-	Reproducible             bool
-	NoPush                   bool
-	NoPushCache              bool
-	Cache                    bool
-	Cleanup                  bool
-	CompressedCaching        bool
-	IgnoreVarRun             bool
-	SkipUnusedStages         bool
-	RunV2                    bool
-	CacheCopyLayers          bool
-	CacheRunLayers           bool
-	ForceBuildMetadata       bool
-	InitialFSUnpacked        bool
-	SkipPushPermissionCheck  bool
+	// RootDir is the directory the image is built in (--root-dir). RUN
+	// commands are run chrooted into it. "/" builds in kaniko's own root.
+	RootDir                 string
+	Target                  string
+	CacheRepo               string
+	DigestFile              string
+	ImageNameDigestFile     string
+	ImageNameTagDigestFile  string
+	OCILayoutPath           string
+	Compression             Compression
+	CompressionLevel        int
+	ImageFSExtractRetry     int
+	SingleSnapshot          bool
+	Reproducible            bool
+	NoPush                  bool
+	NoPushCache             bool
+	Cache                   bool
+	Cleanup                 bool
+	CompressedCaching       bool
+	IgnoreVarRun            bool
+	SkipUnusedStages        bool
+	RunV2                   bool
+	CacheCopyLayers         bool
+	CacheRunLayers          bool
+	ForceBuildMetadata      bool
+	InitialFSUnpacked       bool
+	SkipPushPermissionCheck bool
 	// AllowUnsupportedFeatures downgrades errors about Dockerfile features
 	// kaniko does not implement to warnings.
 	AllowUnsupportedFeatures bool

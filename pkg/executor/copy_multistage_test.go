@@ -159,7 +159,9 @@ COPY --from=first / output/`
 		if err != nil {
 			t.Fatal(err)
 		}
-		testutil.CheckDeepEqual(t, 3, len(filesUnderRoot))
+		// copied and workspace; /proc, /dev and /sys are provided to RUN
+		// commands when building in a root directory, and not copied.
+		testutil.CheckDeepEqual(t, 2, len(filesUnderRoot))
 
 		files, err := os.ReadDir(filepath.Join(testDir, "output/workspace/foo"))
 		if err != nil {

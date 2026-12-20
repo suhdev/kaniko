@@ -19,6 +19,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/suhdev/kaniko/pkg/constants"
 )
@@ -45,6 +46,20 @@ var BuildContextDir = fmt.Sprintf("%s/buildcontext/", KanikoDir)
 var KanikoIntermediateStagesDir = fmt.Sprintf("%s/stages/", KanikoDir)
 
 var MountInfoPath string
+
+// SetKanikoDir moves the kaniko directory, and every path kept under it, to dir.
+func SetKanikoDir(dir string) {
+	KanikoDir = dir
+	DockerfilePath = fmt.Sprintf("%s/Dockerfile", KanikoDir)
+	BuildContextDir = fmt.Sprintf("%s/buildcontext/", KanikoDir)
+	KanikoIntermediateStagesDir = fmt.Sprintf("%s/stages/", KanikoDir)
+}
+
+// InRootDir reports whether kaniko builds the image in a directory of its own
+// (--root-dir) instead of in the root of its own container.
+func InRootDir() bool {
+	return filepath.Clean(RootDir) != "/"
+}
 
 func init() {
 	RootDir = constants.RootDir

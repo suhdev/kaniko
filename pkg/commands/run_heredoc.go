@@ -27,11 +27,19 @@ import (
 	"github.com/sirupsen/logrus"
 
 	kConfig "github.com/suhdev/kaniko/pkg/config"
+	"github.com/suhdev/kaniko/pkg/util"
 )
 
 // heredocScriptDir is where scripts of RUN heredocs starting with a shebang are
 // written. It lives under the kaniko directory, which is never snapshotted.
-var heredocScriptDir = func() string { return kConfig.KanikoDir }
+// With --root-dir the command runs chrooted into the root directory, so the
+// script is written there, and removed before the snapshot.
+var heredocScriptDir = func() string {
+	if kConfig.InRootDir() {
+		return kConfig.RootDir
+	}
+	return kConfig.KanikoDir
+}
 
 // shellScript returns the string a shell-form RUN passes to the shell. Heredocs
 // are handled like BuildKit does it:
@@ -94,7 +102,7 @@ func shellScript(cmdRun *instructions.RunCommand) (string, func(), error) {
 		cleanup()
 		return "", noop, err
 	}
-	return script, cleanup, nil
+	return util.ContainerPath(script), cleanup, nil
 }
 
 // heredocCacheKeys returns the heredoc bodies of a RUN, which the cache key must

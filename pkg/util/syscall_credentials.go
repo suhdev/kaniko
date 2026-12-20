@@ -40,7 +40,7 @@ func SyscallCredentials(userStr string) (*syscall.Credential, error) {
 	// initiliaze empty
 	groups := []uint32{}
 
-	gidStr, err := groupIDs(u)
+	gidStr, err := userGroupIDs(u)
 	if err != nil {
 		return nil, fmt.Errorf("group ids for user: %w", err)
 	}

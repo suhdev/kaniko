@@ -65,7 +65,7 @@ func ResolvePaths(paths []string, wl []util.IgnoreListEntry) (pathsToAdd []strin
 
 		// If the path is a symlink we need to also consider the target of that
 		// link
-		evaled, e = filepath.EvalSymlinks(f)
+		evaled, e = util.EvalSymlinks(f)
 		if e != nil {
 			// The target does not exist or cannot be resolved (a
 			// component is not a directory, or the links form a loop).
@@ -148,7 +148,7 @@ loop:
 			// to test whether there are any links in the path. If the output of
 			// EvalSymlinks is different than the input we know one of the nodes in the
 			// path is a link.
-			target, err := filepath.EvalSymlinks(newPath)
+			target, err := util.EvalSymlinks(newPath)
 			if err != nil {
 				return "", err
 			}
